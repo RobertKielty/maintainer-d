@@ -4,7 +4,7 @@
 
 Add a guarded path for `cmd/dot-project-sync` to automatically add missing maintainers discovered from `.project/maintainers.yaml` into the maintainer-d database.
 
-The long-term source of truth is the `project-maintainers` team in each project's `.project/maintainers.yaml` file. During the current rollout, that source is still being generated and refined, so automatic addition must require a second gate: the GitHub account must also be present in `cncf/foundation` `project-maintainers.csv`.
+The long-term source of truth is the set of managed teams in each project's `.project/maintainers.yaml` file: every team except those that explicitly say `managed: false` (cncf/automation#602). Team names are informational. During the current rollout, that source is still being generated and refined, so automatic addition must require a second gate: the GitHub account must also be present in `cncf/foundation` `project-maintainers.csv`.
 
 ## Current Context
 
@@ -12,7 +12,7 @@ The long-term source of truth is the `project-maintainers` team in each project'
 
 - discovers `.project` repositories for known projects
 - caches each project's `maintainers.yaml` body in `dot_project_sync_states`
-- parses GitHub handles from `maintainers[].teams[]` entries named `project-maintainers`
+- parses GitHub handles from every managed `maintainers[].teams[]` entry (a team with no `managed` field is managed; `managed: false` teams are skipped)
 - enriches discovered handles through required LFX identity observation writes
 
 `db.SQLStore.UpsertMaintainer` already supports creating or linking a maintainer to a project by GitHub handle/email/company, but `dot-project-sync` does not currently use it to add newly discovered handles.
@@ -22,7 +22,7 @@ The long-term source of truth is the `project-maintainers` team in each project'
 Treat a GitHub account as eligible for automatic maintainer addition only when both gates pass:
 
 1. **Dot-project gate**
-   - The GitHub account appears in the `members` list of a team named `project-maintainers`.
+   - The GitHub account appears in the `members` list of a managed team (any name; not `managed: false`).
    - The team must be found under the project's `.project/maintainers.yaml` `maintainers.teams` hierarchy.
    - Existing parser behavior lowercases handles and strips an optional leading `@`.
 
@@ -54,7 +54,7 @@ Automatic writes should be controlled by a second command-line flag:
 
 Default: `false`.
 
-When `--auto-add-maintainers=false`, the job should report and audit what would have been created or linked, but must not write to `maintainers` or `maintainer_projects`.
+When `--auto-add-maintainers=false`, the job should report and audit what would have been created or linked, but must not write to `maintainers`, `project_teams` or `project_team_maintainers`.
 
 When `--auto-add-maintainers=true`, the job may create/link maintainers that pass the active gates.
 
@@ -112,13 +112,13 @@ Proposed values:
 - `maintainer_id`: set when the handle maps to an existing or newly inserted maintainer
 - `project_id`: set for the project whose dot-project maintainer file triggered the check
 
-Persist `unmatched` observations for handles found in `.project/maintainers.yaml` but absent from the foundation CSV for that project. These observations must not result in writes to `maintainers` or `maintainer_projects`.
+Persist `unmatched` observations for handles found in `.project/maintainers.yaml` but absent from the foundation CSV for that project. These observations must not result in writes to `maintainers`, `project_teams` or `project_team_maintainers`.
 
 Dry-run mode (`--auto-add-maintainers=false`) should still write `MaintainerIdentityObservation` rows and an aggregate audit event. It must not write maintainer rows or maintainer-project relationships.
 
 ## Auto-Add Behavior
 
-For each project with a parsed `project-maintainers` team:
+For each project whose `maintainers.yaml` parses with at least one managed team:
 
 1. Normalize and de-duplicate handles from `.project/maintainers.yaml`.
 2. Resolve existing maintainers by case-insensitive GitHub handle.
@@ -136,7 +136,6 @@ For each project with a parsed `project-maintainers` team:
      - `Email` from LFX when available, otherwise `EMAIL_MISSING`
      - `GitHubEmail` from LFX when available and appropriate, otherwise `GITHUB_EMAIL_MISSING`
      - `LFXUserID` from LFX when an exact or strong match is found
-     - `MaintainerStatus` = `Active`
    - after both gates pass, search LFX for the maintainer email before creating the row
    - if LFX does not return an exact or strong match, does not return an email, or cannot find the maintainer, create with `EMAIL_MISSING`
    - when `--auto-add-maintainers=false`, report that the maintainer would have been created but do not write the row or project relationship
@@ -179,13 +178,13 @@ Audit fields:
   - foundation CSV project/name/company values
   - LFX lookup result for email enrichment when applicable
   - dot-project maintainer file URL/blob ref
-  - source: `.project/maintainers.yaml project-maintainers`
+  - source: `.project/maintainers.yaml <team>`, naming the managed team the handle was found in
 
 When we automatically add a new maintainer to the maintainer-db using this process the following audit log needs to be recorded.
 
 In the following log statement, text within [] is English text where the | symbol indicates optionality, infer the choice of options from this specification. Text withing {} indicates a named resource should be presented as a HTML href clickable by the end-user of the maintainer-d web application
 
-The {GitHub Handle} [was|would have been] added to maintainer-d as a [new maintainer|existing maintainer linked] found in {project-org}/.project/{maintainers.yaml}/{project-maintainers} source reference
+The {GitHub Handle} [was|would have been] added to maintainer-d as a [new maintainer|existing maintainer linked] found in {project-org}/.project/{maintainers.yaml}/{managed team name} source reference
 corroborated-by {link to line that has maintainers github handle in the foundation csv}. Email address was [already known to maintainer-d|was found in their LFX Profile ID {LFX-Profile-ID}] [New|Updated] {ref to maintainer's profile in maintainer-d}
 
 ## Summary Metrics

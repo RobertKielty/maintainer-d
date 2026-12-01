@@ -359,9 +359,9 @@ func discoverFossaInvites(logger *log.Logger, store *db.SQLStore, client fossaAP
 			continue
 		}
 
-		statuses, err := store.ListMaintainerProjectStatuses(project.ID)
+		standings, err := store.ProjectStandings(project.ID)
 		if err != nil {
-			logger.Printf("discover invites: load maintainer statuses for project=%d failed: %v", project.ID, err)
+			logger.Printf("discover invites: load maintainer standings for project=%d failed: %v", project.ID, err)
 			continue
 		}
 
@@ -381,7 +381,7 @@ func discoverFossaInvites(logger *log.Logger, store *db.SQLStore, client fossaAP
 		}
 
 		for _, maintainer := range project.Maintainers {
-			if statuses[maintainer.ID] != model.ActiveMaintainer {
+			if standings[maintainer.ID] != model.StandingActive {
 				continue
 			}
 			pendingEmail := firstPendingEmail(maintainerCandidateEmails(maintainer), pendingEmails)

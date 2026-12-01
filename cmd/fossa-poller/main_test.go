@@ -65,14 +65,14 @@ func setupPollerTestDB(t *testing.T) *gorm.DB {
 		Logger: logger.Default.LogMode(logger.Silent),
 	})
 	require.NoError(t, err)
-	require.NoError(t, dbConn.SetupJoinTable(&model.Maintainer{}, "Projects", &model.MaintainerProject{}))
-	require.NoError(t, dbConn.SetupJoinTable(&model.Project{}, "Maintainers", &model.MaintainerProject{}))
+	require.NoError(t, dbConn.SetupJoinTable(&model.ProjectTeam{}, "Maintainers", &model.ProjectTeamMaintainer{}))
 	require.NoError(t, dbConn.AutoMigrate(
 		&model.Company{},
 		&model.Service{},
 		&model.Project{},
 		&model.Maintainer{},
-		&model.MaintainerProject{},
+		&model.ProjectTeam{},
+		&model.ProjectTeamMaintainer{},
 		&model.Foundation{},
 		&model.StaffMember{},
 		&model.AuditLog{},
@@ -85,12 +85,10 @@ func setupPollerTestDB(t *testing.T) *gorm.DB {
 	return dbConn
 }
 
-func linkMaintainerToProject(t *testing.T, dbConn *gorm.DB, maintainerID, projectID uint, status model.MaintainerStatus) {
-	require.NoError(t, dbConn.Create(&model.MaintainerProject{
-		MaintainerID: maintainerID,
-		ProjectID:    projectID,
-		Status:       status,
-	}).Error)
+// linkMaintainerToProject puts the maintainer on the project's managed legacy
+// team, making them active there.
+func linkMaintainerToProject(t *testing.T, dbConn *gorm.DB, maintainerID, projectID uint) {
+	require.NoError(t, db.NewSQLStore(dbConn).AddLegacyTeamMember(projectID, maintainerID))
 }
 
 func TestPollerRecordsRemoteTeamMembership(t *testing.T) {
@@ -102,10 +100,9 @@ func TestPollerRecordsRemoteTeamMembership(t *testing.T) {
 	project := model.Project{Name: "composefs", Maturity: model.Sandbox}
 	require.NoError(t, dbConn.Create(&project).Error)
 	maintainer := model.Maintainer{
-		Name:             "Dana Dev",
-		Email:            "dana@example.com",
-		GitHubAccount:    "danadev",
-		MaintainerStatus: model.ActiveMaintainer,
+		Name:          "Dana Dev",
+		Email:         "dana@example.com",
+		GitHubAccount: "danadev",
 	}
 	require.NoError(t, dbConn.Create(&maintainer).Error)
 
@@ -163,10 +160,9 @@ func TestPollerTeamAssignmentPending(t *testing.T) {
 	project := model.Project{Name: "flux", Maturity: model.Sandbox}
 	require.NoError(t, dbConn.Create(&project).Error)
 	maintainer := model.Maintainer{
-		Name:             "Matheus Pimenta",
-		Email:            "matheus@example.com",
-		GitHubAccount:    "matheuscscp",
-		MaintainerStatus: model.ActiveMaintainer,
+		Name:          "Matheus Pimenta",
+		Email:         "matheus@example.com",
+		GitHubAccount: "matheuscscp",
 	}
 	require.NoError(t, dbConn.Create(&maintainer).Error)
 
@@ -219,10 +215,9 @@ func TestPollerTeamAssignmentFailureAfterRetries(t *testing.T) {
 	project := model.Project{Name: "flux", Maturity: model.Sandbox}
 	require.NoError(t, dbConn.Create(&project).Error)
 	maintainer := model.Maintainer{
-		Name:             "Matheus Pimenta",
-		Email:            "matheus@example.com",
-		GitHubAccount:    "matheuscscp",
-		MaintainerStatus: model.ActiveMaintainer,
+		Name:          "Matheus Pimenta",
+		Email:         "matheus@example.com",
+		GitHubAccount: "matheuscscp",
 	}
 	require.NoError(t, dbConn.Create(&maintainer).Error)
 
@@ -284,10 +279,9 @@ func TestPollerTeamAssignmentSuccessAfterRetry(t *testing.T) {
 	project := model.Project{Name: "flux", Maturity: model.Sandbox}
 	require.NoError(t, dbConn.Create(&project).Error)
 	maintainer := model.Maintainer{
-		Name:             "Matheus Pimenta",
-		Email:            "matheus@example.com",
-		GitHubAccount:    "matheuscscp",
-		MaintainerStatus: model.ActiveMaintainer,
+		Name:          "Matheus Pimenta",
+		Email:         "matheus@example.com",
+		GitHubAccount: "matheuscscp",
 	}
 	require.NoError(t, dbConn.Create(&maintainer).Error)
 
@@ -348,10 +342,9 @@ func TestPollerTeamAssignmentAlreadyMember(t *testing.T) {
 	project := model.Project{Name: "flux", Maturity: model.Sandbox}
 	require.NoError(t, dbConn.Create(&project).Error)
 	maintainer := model.Maintainer{
-		Name:             "Matheus Pimenta",
-		Email:            "matheus@example.com",
-		GitHubAccount:    "matheuscscp",
-		MaintainerStatus: model.ActiveMaintainer,
+		Name:          "Matheus Pimenta",
+		Email:         "matheus@example.com",
+		GitHubAccount: "matheuscscp",
 	}
 	require.NoError(t, dbConn.Create(&maintainer).Error)
 
@@ -408,10 +401,9 @@ func TestPollerTeamAssignmentImmediateAddError(t *testing.T) {
 	project := model.Project{Name: "flux", Maturity: model.Sandbox}
 	require.NoError(t, dbConn.Create(&project).Error)
 	maintainer := model.Maintainer{
-		Name:             "Matheus Pimenta",
-		Email:            "matheus@example.com",
-		GitHubAccount:    "matheuscscp",
-		MaintainerStatus: model.ActiveMaintainer,
+		Name:          "Matheus Pimenta",
+		Email:         "matheus@example.com",
+		GitHubAccount: "matheuscscp",
 	}
 	require.NoError(t, dbConn.Create(&maintainer).Error)
 
@@ -471,13 +463,12 @@ func TestPollerDiscoversInviteSentDirectlyThroughFOSSA(t *testing.T) {
 	project := model.Project{Name: "tekton", Maturity: model.Incubating}
 	require.NoError(t, dbConn.Create(&project).Error)
 	maintainer := model.Maintainer{
-		Name:             "Riley Maintainer",
-		Email:            "riley@example.com",
-		GitHubAccount:    "rileydev",
-		MaintainerStatus: model.ActiveMaintainer,
+		Name:          "Riley Maintainer",
+		Email:         "riley@example.com",
+		GitHubAccount: "rileydev",
 	}
 	require.NoError(t, dbConn.Create(&maintainer).Error)
-	linkMaintainerToProject(t, dbConn, maintainer.ID, project.ID, model.ActiveMaintainer)
+	linkMaintainerToProject(t, dbConn, maintainer.ID, project.ID)
 
 	serviceTeam := model.RemoteTeam{
 		ProjectID:    project.ID,
@@ -517,13 +508,12 @@ func TestPollerDiscoveryIgnoresAlreadyTrackedInvite(t *testing.T) {
 	project := model.Project{Name: "tekton", Maturity: model.Incubating}
 	require.NoError(t, dbConn.Create(&project).Error)
 	maintainer := model.Maintainer{
-		Name:             "Dana Dev",
-		Email:            "dana@example.com",
-		GitHubAccount:    "danadev",
-		MaintainerStatus: model.ActiveMaintainer,
+		Name:          "Dana Dev",
+		Email:         "dana@example.com",
+		GitHubAccount: "danadev",
 	}
 	require.NoError(t, dbConn.Create(&maintainer).Error)
-	linkMaintainerToProject(t, dbConn, maintainer.ID, project.ID, model.ActiveMaintainer)
+	linkMaintainerToProject(t, dbConn, maintainer.ID, project.ID)
 
 	serviceTeam := model.RemoteTeam{
 		ProjectID:    project.ID,

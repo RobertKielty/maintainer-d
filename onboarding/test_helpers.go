@@ -21,15 +21,15 @@ func setupTestDB(t *testing.T) *gorm.DB {
 	})
 	require.NoError(t, err)
 
-	require.NoError(t, database.SetupJoinTable(&model.Maintainer{}, "Projects", &model.MaintainerProject{}))
-	require.NoError(t, database.SetupJoinTable(&model.Project{}, "Maintainers", &model.MaintainerProject{}))
+	require.NoError(t, database.SetupJoinTable(&model.ProjectTeam{}, "Maintainers", &model.ProjectTeamMaintainer{}))
 
 	err = database.AutoMigrate(
 		&model.Company{},
 		&model.Foundation{},
 		&model.Project{},
 		&model.Maintainer{},
-		&model.MaintainerProject{},
+		&model.ProjectTeam{},
+		&model.ProjectTeamMaintainer{},
 		&model.StaffMember{},
 		&model.Service{},
 		&model.RemoteTeam{},
@@ -54,32 +54,28 @@ func seedProjectData(t *testing.T, database *gorm.DB) (model.Project, []model.Ma
 
 	maintainers := []model.Maintainer{
 		{
-			Name:             "Alice",
-			Email:            "alice@example.com",
-			GitHubAccount:    "alice",
-			MaintainerStatus: model.ActiveMaintainer,
-			CompanyID:        &company.ID,
+			Name:          "Alice",
+			Email:         "alice@example.com",
+			GitHubAccount: "alice",
+			CompanyID:     &company.ID,
 		},
 		{
-			Name:             "Bob ",
-			Email:            "bob@example.com",
-			GitHubAccount:    "bob",
-			MaintainerStatus: model.ActiveMaintainer,
-			CompanyID:        &company.ID,
+			Name:          "Bob ",
+			Email:         "bob@example.com",
+			GitHubAccount: "bob",
+			CompanyID:     &company.ID,
 		},
 		{
-			Name:             "Bill",
-			Email:            "",
-			GitHubAccount:    "",
-			MaintainerStatus: model.ActiveMaintainer,
-			CompanyID:        &company.ID,
+			Name:          "Bill",
+			Email:         "",
+			GitHubAccount: "",
+			CompanyID:     &company.ID,
 		},
 		{
-			Name:             "Ann",
-			Email:            "",
-			GitHubAccount:    "ann",
-			MaintainerStatus: model.ActiveMaintainer,
-			CompanyID:        &company.ID,
+			Name:          "Ann",
+			Email:         "",
+			GitHubAccount: "ann",
+			CompanyID:     &company.ID,
 		},
 	}
 
@@ -87,8 +83,11 @@ func seedProjectData(t *testing.T, database *gorm.DB) (model.Project, []model.Ma
 		require.NoError(t, database.Create(&maintainers[i]).Error)
 	}
 
-	// Associate maintainers with project
-	require.NoError(t, database.Model(&project).Association("Maintainers").Append(maintainers))
+	// Associate maintainers with project through its legacy team
+	store := db.NewSQLStore(database)
+	for _, m := range maintainers {
+		require.NoError(t, store.AddLegacyTeamMember(project.ID, m.ID))
+	}
 
 	return project, maintainers
 }

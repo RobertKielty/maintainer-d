@@ -9,50 +9,6 @@ import (
 	"gorm.io/gorm"
 )
 
-type MaintainerStatus string
-
-const (
-	ActiveMaintainer   MaintainerStatus = "Active"
-	EmeritusMaintainer MaintainerStatus = "Emeritus"
-	RetiredMaintainer  MaintainerStatus = "Retired"
-	ArchivedMaintainer MaintainerStatus = "Archived"
-)
-
-// IsValid returns true id MaintainerStatus is known
-func (s MaintainerStatus) IsValid() bool {
-	switch s {
-	case ActiveMaintainer, EmeritusMaintainer, RetiredMaintainer, ArchivedMaintainer:
-		return true
-	}
-	return false
-}
-
-// OrDefault returns s if it is a known status, otherwise fallback. Use this when
-// reading a per-project status that may be empty (join row never wrote a status)
-// or otherwise invalid, so callers don't silently treat a maintainer as inactive.
-func (s MaintainerStatus) OrDefault(fallback MaintainerStatus) MaintainerStatus {
-	if s.IsValid() {
-		return s
-	}
-	return fallback
-}
-
-func (s *MaintainerStatus) Scan(value interface{ any }) error {
-	v, ok := value.(string)
-	if !ok {
-		return fmt.Errorf("cannot scan %T into MaintainerStatus", value)
-	}
-	*s = MaintainerStatus(v)
-	return nil
-}
-
-func (s MaintainerStatus) Value() (driver.Value, error) {
-	if !s.IsValid() {
-		return nil, fmt.Errorf("invalid MaintainerStatus %q", s)
-	}
-	return string(s), nil
-}
-
 func (m *Maturity) Scan(value interface{ any }) error {
 	v, ok := value.(string)
 	if !ok {
@@ -93,25 +49,24 @@ func (m Maturity) IsValid() bool {
 //
 //		has a Company Affiliation
 //	  	For kubernetes specifically, a maintainer may or may not have voting rights on a Project,
-//	    has a status of Active, Emeritus, Retired or Archived, tracked per-project on MaintainerProject.Status
+//	    has a standing (active or emeritus) on each project, derived from the project teams they belong to
 type Maintainer struct {
 	gorm.Model
-	Name          string
-	Email         string `gorm:"size:254;default:EMAIL_MISSING"` // Primary/Work Email
-	GitHubAccount string `gorm:"size:100;default:GITHUB_MISSING"`
-	GitHubEmail   string `gorm:"size:100;default:GITHUB_MISSING"` // Email used for Git Commits on GitHub
-	LFXUserID     string `gorm:"size:128;index"`
-	// Deprecated: status is per-project now (see MaintainerProject.Status). This field is
-	// retained only as a migration safety net and is no longer read or written.
-	MaintainerStatus MaintainerStatus `gorm:"type:text;default:Active"`
-	ImportWarnings   string
-	Location         *string   `gorm:"size:255"`
-	Country          *string   `gorm:"size:2"`
-	Timezone         *string   `gorm:"size:64"`
-	Projects         []Project `gorm:"many2many:maintainer_projects;joinForeignKey:MaintainerID;joinReferences:ProjectID"`
-	RegisteredAt     *time.Time
-	CompanyID        *uint
-	Company          Company
+	Name           string
+	Email          string `gorm:"size:254;default:EMAIL_MISSING"` // Primary/Work Email
+	GitHubAccount  string `gorm:"size:100;default:GITHUB_MISSING"`
+	GitHubEmail    string `gorm:"size:100;default:GITHUB_MISSING"` // Email used for Git Commits on GitHub
+	LFXUserID      string `gorm:"size:128;index"`
+	ImportWarnings string
+	Location       *string `gorm:"size:255"`
+	Country        *string `gorm:"size:2"`
+	Timezone       *string `gorm:"size:64"`
+	// Projects is a view filled by the store (db.LoadMaintainerProjects): the
+	// distinct projects the maintainer is on any team of. It is not persisted.
+	Projects     []Project `gorm:"-"`
+	RegisteredAt *time.Time
+	CompanyID    *uint
+	Company      Company
 }
 
 // MaintainerRefCache stores fetch metadata for a project's maintainer reference file.
@@ -128,7 +83,7 @@ type MaintainerRefCache struct {
 
 // SanitizeRunStatus is a singleton row (ID=1) recording when the sanitize
 // reconciliation job (which periodically re-checks each project's maintainer
-// reference file and flips per-project maintainer status) last completed, so
+// reference file and reconciles each unadopted project's legacy team) last completed, so
 // the UI can tell users how fresh that status is and when it will next be
 // re-checked.
 type SanitizeRunStatus struct {
@@ -203,19 +158,61 @@ type Project struct {
 	DotProjectLastSyncedAt    *time.Time `gorm:"index"`
 	DotProjectAdoptionStatus  string     `gorm:"size:64"`
 	OnboardingIssue           *string
-	MailingList               *string      `gorm:"size:254;default:MML_MISSING"`
-	Maintainers               []Maintainer `gorm:"many2many:maintainer_projects;joinForeignKey:ProjectID;joinReferences:MaintainerID"`
-	Services                  []Service    `gorm:"many2many:service_projects;joinForeignKey:ProjectID;joinReferences:ServiceID"`
+	MailingList               *string `gorm:"size:254;default:MML_MISSING"`
+	// Maintainers is a view filled by the store (db.LoadProjectMaintainers): the
+	// distinct maintainers across the project's teams. It is not persisted.
+	Maintainers []Maintainer `gorm:"-"`
+	Services    []Service    `gorm:"many2many:service_projects;joinForeignKey:ProjectID;joinReferences:ServiceID"`
 }
 
-type MaintainerProject struct {
-	MaintainerID uint             `gorm:"primaryKey;index"` // FK + index
-	ProjectID    uint             `gorm:"primaryKey;index"` // FK + index
-	Status       MaintainerStatus `gorm:"type:text;default:Active"`
-	JoinedAt     time.Time        `gorm:"autoCreateTime"`
-	Maintainer   Maintainer       `gorm:"foreignKey:MaintainerID;constraint:OnDelete:CASCADE"`
-	Project      Project          `gorm:"foreignKey:ProjectID;constraint:OnDelete:CASCADE"`
+// TeamSource records where a project team came from.
+type TeamSource string
+
+const (
+	// TeamSourceDotProject marks a team read from the project's .project
+	// maintainers.yaml.
+	TeamSourceDotProject TeamSource = "dot-project"
+	// TeamSourceMaintainerD marks a team maintained in maintainer-d itself,
+	// used by projects that have not adopted .project.
+	TeamSourceMaintainerD TeamSource = "maintainer-d"
+)
+
+// LegacyTeamName is the synthetic managed team holding an unadopted project's roster.
+const LegacyTeamName = "maintainer-d"
+
+// ProjectTeam is a named group of maintainers on a project. A project is
+// adopted exactly when it has at least one team with Source == TeamSourceDotProject.
+type ProjectTeam struct {
+	gorm.Model
+	ProjectID   uint         `gorm:"index;not null"`
+	Project     Project      `gorm:"foreignKey:ProjectID;constraint:OnDelete:CASCADE"`
+	Name        string       `gorm:"size:255;not null"`
+	Managed     *bool        // nil == managed (mirrors .project Team.IsManaged())
+	Source      TeamSource   `gorm:"size:32;not null"`
+	Maintainers []Maintainer `gorm:"many2many:project_team_maintainers;joinForeignKey:ProjectTeamID;joinReferences:MaintainerID"`
 }
+
+// IsManaged reports whether the team is managed; a missing value means managed.
+func (t ProjectTeam) IsManaged() bool { return t.Managed == nil || *t.Managed }
+
+// ProjectTeamMaintainer is the membership of a maintainer on a project team.
+type ProjectTeamMaintainer struct {
+	ProjectTeamID uint        `gorm:"primaryKey;index"`
+	MaintainerID  uint        `gorm:"primaryKey;index"`
+	JoinedAt      time.Time   `gorm:"autoCreateTime"`
+	ProjectTeam   ProjectTeam `gorm:"foreignKey:ProjectTeamID;constraint:OnDelete:CASCADE"`
+	Maintainer    Maintainer  `gorm:"foreignKey:MaintainerID;constraint:OnDelete:CASCADE"`
+}
+
+// Standing is a maintainer's derived standing on a project: active when on at
+// least one managed team of the project, emeritus when only on unmanaged
+// teams. A maintainer on no team of the project has no standing there.
+type Standing string
+
+const (
+	StandingActive   Standing = "active"
+	StandingEmeritus Standing = "emeritus"
+)
 
 type MaintainerIdentityObservation struct {
 	gorm.Model

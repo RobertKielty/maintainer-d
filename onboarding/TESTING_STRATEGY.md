@@ -87,7 +87,8 @@ func setupTestDB(t *testing.T) *gorm.DB {
         &model.Company{},
         &model.Project{},
         &model.Maintainer{},
-        &model.MaintainerProject{},
+        &model.ProjectTeam{},
+        &model.ProjectTeamMaintainer{},
         &model.Service{},
         &model.ServiceTeam{},
     )
@@ -109,14 +110,12 @@ func seedProjectData(t *testing.T, db *gorm.DB) (model.Project, []model.Maintain
             Name:             "Alice Developer",
             Email:            "alice@example.com",
             GitHubAccount:    "alice",
-            MaintainerStatus: model.ActiveMaintainer,
             CompanyID:        &company.ID,
         },
         {
             Name:             "Bob Engineer",
             Email:            "bob@example.com",
             GitHubAccount:    "bob",
-            MaintainerStatus: model.ActiveMaintainer,
             CompanyID:        &company.ID,
         },
     }
@@ -125,8 +124,13 @@ func seedProjectData(t *testing.T, db *gorm.DB) (model.Project, []model.Maintain
         require.NoError(t, db.Create(&maintainers[i]).Error)
     }
     
-    // Associate maintainers with project
-    require.NoError(t, db.Model(&project).Association("Maintainers").Append(maintainers))
+    // Put the maintainers on the project's managed legacy team. Standing is
+    // derived from team membership (managed team -> active, unmanaged only
+    // -> emeritus); there is no stored maintainer status.
+    store := mddb.NewSQLStore(db) // import mddb "maintainerd/db"
+    for _, m := range maintainers {
+        require.NoError(t, store.AddLegacyTeamMember(project.ID, m.ID))
+    }
     
     return project, maintainers
 }

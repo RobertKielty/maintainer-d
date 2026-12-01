@@ -34,19 +34,12 @@ func OpenGorm(driver, dsn string, cfg *gorm.Config) (*gorm.DB, error) {
 		return nil, err
 	}
 
-	// Maintainer.Projects and Project.Maintainers both declare the many2many
-	// "maintainer_projects" relation. Without pinning MaintainerProject as the
-	// explicit join model on both sides, GORM parses two separate *implicit* join
-	// schemas (2 FK columns each, one per relation) alongside the real
-	// MaintainerProject schema. AutoMigrate.ReorderModels keys its work list by table
-	// name, so whichever of these same-named schemas is processed last silently wins
-	// - and that can be an implicit one, dropping columns like Status. Registering the
-	// real join model on both sides collapses them to a single schema.
-	if err := conn.SetupJoinTable(&model.Maintainer{}, "Projects", &model.MaintainerProject{}); err != nil {
-		return nil, fmt.Errorf("setup join table maintainer->projects: %w", err)
-	}
-	if err := conn.SetupJoinTable(&model.Project{}, "Maintainers", &model.MaintainerProject{}); err != nil {
-		return nil, fmt.Errorf("setup join table project->maintainers: %w", err)
+	// Pin ProjectTeamMaintainer as the explicit join model for
+	// ProjectTeam.Maintainers so GORM does not parse a second, implicit join
+	// schema for "project_team_maintainers" that could win in AutoMigrate and
+	// drop columns such as JoinedAt.
+	if err := conn.SetupJoinTable(&model.ProjectTeam{}, "Maintainers", &model.ProjectTeamMaintainer{}); err != nil {
+		return nil, fmt.Errorf("setup join table project_team->maintainers: %w", err)
 	}
 
 	return conn, nil

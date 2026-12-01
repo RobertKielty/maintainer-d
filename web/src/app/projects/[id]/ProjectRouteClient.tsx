@@ -15,8 +15,16 @@ type MaintainerSummary = {
   name: string;
   github: string;
   inMaintainerRef: boolean;
-  status?: string;
+  standing: "active" | "emeritus";
+  teams: string[];
   company?: string;
+};
+
+type ProjectTeamSummary = {
+  name: string;
+  managed: boolean;
+  source: "dot-project" | "maintainer-d";
+  memberIds: number[];
 };
 
 type ServiceSummary = {
@@ -91,6 +99,8 @@ type ProjectDetail = {
   onboardingIssue?: string;
   mailingList?: string;
   maintainers: MaintainerSummary[];
+  teams?: ProjectTeamSummary[];
+  adopted?: boolean;
   services: ServiceSummary[];
   fossaTeamId?: number | null;
   fossaTeamName?: string | null;
@@ -99,6 +109,7 @@ type ProjectDetail = {
     name: string;
     github: string;
     email: string;
+    teams: string[];
   }[];
   fossaInviteIneligible?: {
     id: number;
@@ -106,12 +117,14 @@ type ProjectDetail = {
     github: string;
     email: string;
     reason: string;
+    teams: string[];
   }[];
   fossaInviteCandidates?: {
     id: number;
     name: string;
     github: string;
     email: string;
+    teams: string[];
   }[];
   createdAt: string;
   updatedAt: string;
@@ -146,6 +159,18 @@ const projectSectionRoutes: Array<{
   { id: "slack", label: "COLLABORATION / SLACK", segment: "slack" },
   { id: "discord", label: "COLLABORATION / DISCORD", segment: "discord" },
 ];
+
+const stringListsEqual = (a: string[] | null | undefined, b: string[] | null | undefined): boolean => {
+  const left = a || [];
+  const right = b || [];
+  return left.length === right.length && left.every((value, index) => value === right[index]);
+};
+
+const numberListsEqual = (a: number[] | null | undefined, b: number[] | null | undefined): boolean => {
+  const left = a || [];
+  const right = b || [];
+  return left.length === right.length && left.every((value, index) => value === right[index]);
+};
 
 const projectDataHasChanged = (current: ProjectDetail | null, next: ProjectDetail): boolean => {
   if (!current) {
@@ -206,7 +231,8 @@ const projectDataHasChanged = (current: ProjectDetail | null, next: ProjectDetai
     current.updatedAt !== next.updatedAt ||
     current.deletedAt !== next.deletedAt ||
     current.updatedBy !== next.updatedBy ||
-    current.updatedAuditId !== next.updatedAuditId
+    current.updatedAuditId !== next.updatedAuditId ||
+    Boolean(current.adopted) !== Boolean(next.adopted)
   ) {
     return true;
   }
@@ -221,8 +247,26 @@ const projectDataHasChanged = (current: ProjectDetail | null, next: ProjectDetai
       currentMaintainer.name !== nextMaintainer.name ||
       currentMaintainer.github !== nextMaintainer.github ||
       currentMaintainer.inMaintainerRef !== nextMaintainer.inMaintainerRef ||
-      currentMaintainer.status !== nextMaintainer.status ||
+      currentMaintainer.standing !== nextMaintainer.standing ||
+      !stringListsEqual(currentMaintainer.teams, nextMaintainer.teams) ||
       currentMaintainer.company !== nextMaintainer.company
+    ) {
+      return true;
+    }
+  }
+  const currentTeams = current.teams || [];
+  const nextTeams = next.teams || [];
+  if (currentTeams.length !== nextTeams.length) {
+    return true;
+  }
+  for (let index = 0; index < currentTeams.length; index += 1) {
+    const currentTeam = currentTeams[index];
+    const nextTeam = nextTeams[index];
+    if (
+      currentTeam.name !== nextTeam.name ||
+      currentTeam.managed !== nextTeam.managed ||
+      currentTeam.source !== nextTeam.source ||
+      !numberListsEqual(currentTeam.memberIds, nextTeam.memberIds)
     ) {
       return true;
     }
@@ -266,6 +310,7 @@ export default function ProjectRouteClient({ children }: ProjectRouteClientProps
   const [project, setProject] = useState<ProjectDetail | null>(null);
   const [status, setStatus] = useState<"idle" | "loading" | "ready">("idle");
   const [error, setError] = useState<string | null>(null);
+  const [errorLink, setErrorLink] = useState<string | null>(null);
   const [role, setRole] = useState<string | null>(null);
   const [companies, setCompanies] = useState<string[]>([]);
   const projectRef = useRef<ProjectDetail | null>(null);
@@ -458,7 +503,19 @@ export default function ProjectRouteClient({ children }: ProjectRouteClientProps
       <div className={styles.page}>
         <div className={styles.container}>
           {status === "loading" && <div className={styles.banner}>Loading…</div>}
-          {error && <div className={styles.banner}>{error}</div>}
+          {error && (
+            <div className={styles.banner}>
+              {error}
+              {errorLink ? (
+                <>
+                  {" "}
+                  <a href={errorLink} target="_blank" rel="noreferrer">
+                    Open the .project repo
+                  </a>
+                </>
+              ) : null}
+            </div>
+          )}
           {project ? (
             <>
               <ProjectReconciliationCard
@@ -487,6 +544,8 @@ export default function ProjectRouteClient({ children }: ProjectRouteClientProps
                 onboardingIssue={project.onboardingIssue}
                 mailingList={project.mailingList}
                 maintainers={project.maintainers}
+                teams={project.teams || []}
+                adopted={Boolean(project.adopted)}
                 services={project.services}
                 fossaTeamId={project.fossaTeamId}
                 fossaTeamName={project.fossaTeamName}
@@ -540,6 +599,7 @@ export default function ProjectRouteClient({ children }: ProjectRouteClientProps
                   if (!projectId) {
                     return;
                   }
+                  setErrorLink(null);
                   if (payload.companyMode === "new" && payload.company.trim() !== "") {
                     const companyResponse = await fetch(`${apiBaseUrl}/companies`, {
                       method: "POST",
@@ -565,18 +625,27 @@ export default function ProjectRouteClient({ children }: ProjectRouteClientProps
                     }),
                   });
                   if (!response.ok) {
+                    if (response.status === 409) {
+                      let message = "This project's maintainers are managed in its .project repo.";
+                      let dotProjectUrl: string | undefined;
+                      try {
+                        const body = (await response.json()) as { error?: string; dotProjectUrl?: string };
+                        if (body.error && body.error.trim() !== "") {
+                          message = body.error;
+                        }
+                        if (body.dotProjectUrl && body.dotProjectUrl.trim() !== "") {
+                          dotProjectUrl = body.dotProjectUrl;
+                        }
+                      } catch {
+                        // Keep the default message.
+                      }
+                      setError(message);
+                      setErrorLink(dotProjectUrl ?? null);
+                      return;
+                    }
                     setError("Unable to add maintainer");
                     return;
                   }
-                  await handleRefresh();
-                }}
-                onBulkStatusChange={async (ids, statusValue) => {
-                  await fetch(`${apiBaseUrl}/maintainers/status`, {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    credentials: "include",
-                    body: JSON.stringify({ ids, status: statusValue, projectId: Number(projectId) }),
-                  });
                   await handleRefresh();
                 }}
               />

@@ -464,10 +464,6 @@
   gap: 2px;
 }
 
-.checkbox {
-  accent-color: var(--md-link, #0b3d2e);
-}
-
 .secondary {
   color: var(--md-card-muted, rgba(15, 23, 42, 0.65));
   font-size: 13px;
@@ -489,21 +485,6 @@
 .statusWarn {
   background: rgba(186, 60, 20, 0.15);
   color: #8a2d16;
-}
-
-.statusArchived {
-  background: rgba(107, 114, 128, 0.18);
-  color: #374151;
-}
-
-.statusEmeritus {
-  background: rgba(59, 130, 246, 0.15);
-  color: #1d4ed8;
-}
-
-.statusRetired {
-  background: rgba(124, 58, 237, 0.15);
-  color: #5b21b6;
 }
 
 .statusMuted {
@@ -563,8 +544,10 @@
 
 .tableHeader {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
   margin-bottom: 8px;
 }
 
@@ -928,6 +911,21 @@
   font-size: 12px;
 }
 
+.dotProjectTeamUnmanaged {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 1px 8px;
+  border: 1px solid var(--md-status-warning-border, #f4d08a);
+  border-radius: 999px;
+  background: var(--md-status-warning-bg, #fff7e6);
+  color: var(--md-status-warning-text, #6d4d00);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  vertical-align: middle;
+}
+
 .dotProjectMemberList {
   display: flex;
   flex-wrap: wrap;
@@ -1140,6 +1138,35 @@
   gap: 8px;
 }
 
+.selectCell {
+  width: 1%;
+  white-space: nowrap;
+}
+
+.teamFilterField {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 160px;
+}
+
+.teamFilterLabel {
+  color: var(--md-card-muted, rgba(15, 23, 42, 0.6));
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.5px;
+  text-transform: uppercase;
+}
+
+.teamFilterInput {
+  border: 1px solid var(--md-border, rgba(15, 23, 42, 0.16));
+  border-radius: 8px;
+  padding: 7px 10px;
+  font-size: 13px;
+  color: var(--md-card-text, #0f172a);
+  background: var(--md-card-bg, #ffffff);
+}
+
 .tableEmpty {
   text-align: center;
   color: var(--md-card-muted, rgba(15, 23, 42, 0.6));
@@ -1289,6 +1316,17 @@
 
 [data-theme="dark"] .tableTitle {
   color: #f8fafc;
+}
+
+[data-theme="dark"] .teamFilterLabel {
+  color: var(--md-card-muted, rgba(226, 232, 240, 0.7));
+}
+
+[data-theme="dark"] .teamFilterInput {
+  border-color: var(--md-border, rgba(148, 163, 184, 0.3));
+  color: var(--md-card-text, #e2e8f0);
+  background: var(--md-card-bg, #0f172a);
+  color-scheme: dark;
 }
 
 [data-theme="dark"] .dotProjectYamlViewer {
@@ -1550,72 +1588,74 @@
   background: var(--md-card-bg, #ffffff);
 }
 
-.groupHeader {
-  font-weight: 700;
-  font-size: 13px;
-  text-transform: uppercase;
-  letter-spacing: 0.8px;
-  color: var(--md-card-muted, rgba(15, 23, 42, 0.65));
-  margin-bottom: 4px;
-}
-
-.bulkActions {
-  margin-top: 10px;
-  padding-top: 10px;
-  border-top: 1px solid var(--md-border, rgba(15, 23, 42, 0.1));
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.bulkButtons {
+.teamGroupHeader {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
-}
-
-.bulkButton {
-  border: 1px solid var(--md-border-strong, rgba(15, 23, 42, 0.2));
-  border-radius: 10px;
-  padding: 6px 10px;
-  background: #0b3d2e;
-  color: #ffffff;
-  cursor: pointer;
-  font-size: 12px;
-  transition: opacity 120ms ease, box-shadow 120ms ease;
-}
-
-.bulkButton:hover {
-  box-shadow: 0 0 0 2px rgba(11, 61, 46, 0.2);
-}
-
-.bulkButton:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-  box-shadow: none;
-}
-
-.bulkDanger {
-  background: #8a2d16;
-  border-color: #8a2d16;
-}
-
-.bulkClear {
-  border: none;
-  background: transparent;
-  color: var(--md-card-muted, rgba(15, 23, 42, 0.6));
-  cursor: pointer;
-  font-size: 12px;
-}
-
-.selectAll {
-  display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.teamGroupName {
+  font-weight: 700;
+  font-size: 13px;
+  letter-spacing: 0.4px;
+  color: var(--md-card-text, #0f172a);
+}
+
+.teamBadge {
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.6px;
+  text-transform: uppercase;
+}
+
+.teamBadgeManaged {
+  background: var(--md-status-success-bg, #dcfce7);
+  border-color: var(--md-status-success-border, #86efac);
+  color: var(--md-status-success-text, #166534);
+}
+
+.teamBadgeUnmanaged {
+  background: var(--md-status-warning-bg, #fff7e6);
+  border-color: var(--md-status-warning-border, #f4d08a);
+  color: var(--md-status-warning-text, #6d4d00);
+}
+
+.teamGroupMeta {
+  margin-left: auto;
   font-size: 12px;
   color: var(--md-card-muted, rgba(15, 23, 42, 0.65));
-  margin-bottom: 8px;
+}
+
+.adoptedNote {
+  margin: 0 0 10px;
+  font-size: 13px;
+  color: var(--md-card-muted, rgba(15, 23, 42, 0.65));
+}
+
+[data-theme="dark"] .teamGroupName {
+  color: var(--md-card-text, #e6e8ee);
+}
+
+[data-theme="dark"] .teamBadgeManaged {
+  background: var(--md-status-success-bg, rgba(34, 197, 94, 0.14));
+  border-color: var(--md-status-success-border, rgba(74, 222, 128, 0.4));
+  color: var(--md-status-success-text, #86efac);
+}
+
+[data-theme="dark"] .teamBadgeUnmanaged {
+  background: var(--md-status-warning-bg, rgba(245, 158, 11, 0.14));
+  border-color: var(--md-status-warning-border, rgba(251, 191, 36, 0.4));
+  color: var(--md-status-warning-text, #fde68a);
+}
+
+[data-theme="dark"] .teamGroupMeta,
+[data-theme="dark"] .adoptedNote {
+  color: var(--md-card-muted, rgba(226, 232, 240, 0.7));
 }
 
 .nestedCard {
@@ -1634,21 +1674,6 @@
 [data-theme="dark"] .statusWarn {
   background: rgba(186, 60, 20, 0.25);
   color: #f5c2aa;
-}
-
-[data-theme="dark"] .statusArchived {
-  background: rgba(107, 114, 128, 0.25);
-  color: #e5e7eb;
-}
-
-[data-theme="dark"] .statusEmeritus {
-  background: rgba(59, 130, 246, 0.25);
-  color: #c7d7ff;
-}
-
-[data-theme="dark"] .statusRetired {
-  background: rgba(124, 58, 237, 0.25);
-  color: #e0c6ff;
 }
 
 [data-theme="dark"] .dotProjectYamlValidation,
@@ -1733,4 +1758,10 @@
   .columns {
     grid-template-columns: 1fr;
   }
+}
+
+[data-theme="dark"] .dotProjectTeamUnmanaged {
+  border-color: var(--md-status-warning-border, rgba(251, 191, 36, 0.4));
+  background: var(--md-status-warning-bg, rgba(245, 158, 11, 0.14));
+  color: var(--md-status-warning-text, #fcd34d);
 }

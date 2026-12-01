@@ -358,6 +358,17 @@ migrate-schema-safe:
 	kubectl -n $(NAMESPACE) $(if $(KUBECONTEXT),--context $(KUBECONTEXT)) scale deploy/maintainerd --replicas=1; \
 	'
 
+# One-shot: soft-delete live `lfx` identity observations for the project-teams
+# rebuild. Prints the run_at timestamp needed to restore them (see OPS.MD).
+.PHONY: lfx-observation-soft-delete-job
+lfx-observation-soft-delete-job:
+	@bash -c 'set -euo pipefail; \
+	kubectl -n $(NAMESPACE) $(if $(KUBECONTEXT),--context $(KUBECONTEXT)) delete job maintainerd-lfx-observation-soft-delete --ignore-not-found; \
+	kubectl -n $(NAMESPACE) $(if $(KUBECONTEXT),--context $(KUBECONTEXT)) apply -f deploy/jobs/maintainerd-lfx-observation-soft-delete-job.yaml; \
+	kubectl -n $(NAMESPACE) $(if $(KUBECONTEXT),--context $(KUBECONTEXT)) wait --for=condition=complete job/maintainerd-lfx-observation-soft-delete --timeout=300s; \
+	kubectl -n $(NAMESPACE) $(if $(KUBECONTEXT),--context $(KUBECONTEXT)) logs job/maintainerd-lfx-observation-soft-delete; \
+	'
+
 .PHONY: mntrd-image
 mntrd-image: mntrd-image-build
 	@true
@@ -438,6 +449,7 @@ help:
 	@echo "make github-profile-sync-run -> recreate one-off GitHub profile sync job and tail logs"
 	@echo "make migrate-schema  -> run one-off schema migration job"
 	@echo "make migrate-schema-safe -> scale down, run migration pinned to attached node, scale back up"
+	@echo "make lfx-observation-soft-delete-job -> soft-delete live lfx identity observations (project-teams rebuild); prints run_at for restore"
 	@echo "make ensure-ns       -> ensure namespace $(NAMESPACE) exists"
 	@echo "make apply-ghcr-secret -> create/update docker-registry Secret 'ghcr-secret'"
 	@echo "make manifests-apply -> kubectl apply -k deploy/manifests, with pinned image tags (prod-only)"
@@ -454,6 +466,9 @@ help:
 	@echo "make web-install     -> install web dependencies"
 	@echo "make web-dev         -> run Next.js dev server"
 	@echo "make web-bff-run     -> run the Go BFF locally"
+	@echo "make local-up        -> start local Postgres (Podman) + seeded test data + web-bff + web in tmux"
+	@echo "make local-down      -> stop the local stack (Postgres volume is kept)"
+	@echo "make local-reset     -> drop and re-seed the local DB, then start the stack"
 	@echo "make test-web        -> run web BDD tests (Cucumber + Playwright)"
 	@echo "make test-web-podman -> run web BDD tests in a Playwright container via Podman"
 	@echo "make test-web-report -> generate HTML report from Cucumber JSON output"
@@ -470,6 +485,16 @@ web-dev:
 .PHONY: web-bff-run
 web-bff-run:
 	@go run ./cmd/web-bff
+
+.PHONY: local-up local-down local-reset
+local-up:
+	@scripts/run-local-web.sh up
+
+local-down:
+	@scripts/run-local-web.sh down
+
+local-reset:
+	@scripts/run-local-web.sh reset
 
 .PHONY: test-web
 test-web:

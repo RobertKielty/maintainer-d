@@ -88,3 +88,64 @@ func TestGenerateMaintainersRosterYAMLRoundTripsThroughDiscoveryParser(t *testin
 	require.Equal(t, ParseStatusParsed, status, parseErr)
 	assert.ElementsMatch(t, []string{"alice", "bob"}, handles)
 }
+
+func TestBuildMaintainerRosterPatchSkipsUnmanagedTeams(t *testing.T) {
+	t.Parallel()
+
+	source := `maintainers:
+  - teams:
+      - name: emeritus
+        managed: false
+        members:
+          - dave
+      - name: maintainers
+        members:
+          - alice
+`
+	patch, err := BuildMaintainerRosterPatch(source, []string{"alice", "bob"})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"bob"}, patch.AddedHandles)
+	assert.Equal(t, `maintainers:
+  - teams:
+      - name: emeritus
+        managed: false
+        members:
+          - dave
+      - name: maintainers
+        members:
+          - alice
+          - bob
+`, patch.Proposed)
+}
+
+func TestBuildMaintainerRosterPatchSkipsUnmanagedTeamWhenNameIsNotFirstKey(t *testing.T) {
+	t.Parallel()
+
+	source := `maintainers:
+  - teams:
+      - managed: false
+        name: emeritus
+        members:
+          - dave
+      - name: maintainers
+        members:
+          - alice
+`
+	patch, err := BuildMaintainerRosterPatch(source, []string{"bob"})
+	require.NoError(t, err)
+	assert.Contains(t, patch.Proposed, "      - name: maintainers\n        members:\n          - alice\n          - bob\n")
+	assert.Contains(t, patch.Proposed, "        name: emeritus\n        members:\n          - dave\n      - name")
+}
+
+func TestBuildMaintainerRosterPatchErrorsWhenEveryTeamIsUnmanaged(t *testing.T) {
+	t.Parallel()
+
+	_, err := BuildMaintainerRosterPatch(`maintainers:
+  - teams:
+      - name: emeritus
+        managed: false
+        members:
+          - dave
+`, []string{"alice"})
+	require.Error(t, err)
+}

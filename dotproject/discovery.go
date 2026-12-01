@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 
 	"maintainerd/model"
@@ -86,10 +87,14 @@ type DiscoveryResult struct {
 	ContributingFile FileDiscovery
 	GovernanceFile   FileDiscovery
 
-	MaintainersFilename    string
-	SchemaVersion          string
-	SchemaSupported        bool
-	MaintainerCount        *uint
+	MaintainersFilename string
+	SchemaVersion       string
+	SchemaSupported     bool
+	MaintainerCount     *uint
+	// Teams holds every team parsed from the maintainers file, managed or
+	// not, when it parsed; nil otherwise. Sync, auto-add and LFX enrichment
+	// read it instead of re-parsing the body.
+	Teams                  []ParsedTeam
 	ProjectParseStatus     ParseStatus
 	MaintainersParseStatus ParseStatus
 	ProjectParseError      string
@@ -160,7 +165,8 @@ func (d *Discoverer) Discover(ctx context.Context, project model.Project) (*Disc
 	result.MaintainersFile = maintainersFile
 	if result.MaintainersFile.Exists {
 		result.MaintainersFilename = result.MaintainersFile.Path
-		count, status, parseErr := parseMaintainersYAML(result.MaintainersFile)
+		teams, count, status, parseErr := parseMaintainersYAML(result.MaintainersFile)
+		result.Teams = teams
 		result.MaintainerCount = count
 		result.MaintainersParseStatus = status
 		result.MaintainersParseError = parseErr
@@ -252,50 +258,13 @@ func parseProjectYAML(file FileDiscovery) (string, bool, ParseStatus, string) {
 	return version, true, ParseStatusParsed, ""
 }
 
-func parseMaintainersYAML(file FileDiscovery) (*uint, ParseStatus, string) {
-	handles, status, parseErr := ParseMaintainerHandles(file.Body)
+func parseMaintainersYAML(file FileDiscovery) ([]ParsedTeam, *uint, ParseStatus, string) {
+	teams, status, parseErr := ParseMaintainerTeams(file.Body)
 	if status != ParseStatusParsed {
-		return nil, status, parseErr
+		return nil, nil, status, parseErr
 	}
-	count := uint(len(handles))
-	return &count, ParseStatusParsed, ""
-}
-
-func ParseMaintainerHandles(body string) ([]string, ParseStatus, string) {
-	raw := struct {
-		Maintainers []struct {
-			Teams []struct {
-				Name    string   `yaml:"name"`
-				Members []string `yaml:"members"`
-			} `yaml:"teams"`
-		} `yaml:"maintainers"`
-	}{}
-
-	if err := yaml.Unmarshal([]byte(body), &raw); err != nil {
-		return nil, ParseStatusInvalidYAML, err.Error()
-	}
-	if len(raw.Maintainers) == 0 {
-		return nil, ParseStatusInvalidShape, "maintainers must contain at least one entry"
-	}
-
-	handles := make(map[string]struct{})
-	for _, maintainerGroup := range raw.Maintainers {
-		for _, team := range maintainerGroup.Teams {
-			for _, member := range team.Members {
-				normalized := normalizeHandle(member)
-				if normalized == "" {
-					continue
-				}
-				handles[normalized] = struct{}{}
-			}
-		}
-	}
-
-	result := make([]string, 0, len(handles))
-	for handle := range handles {
-		result = append(result, handle)
-	}
-	return result, ParseStatusParsed, ""
+	count := ManagedMemberCount(teams)
+	return teams, &count, ParseStatusParsed, ""
 }
 
 // MaintainerEntry is a single maintainer team member together with the
@@ -308,19 +277,32 @@ type MaintainerEntry struct {
 	TeamName string
 }
 
-// ParseProjectMaintainerEntries parses maintainer team members out of a
-// maintainers.yaml body using yaml.Node decoding, which preserves line
-// numbers that a typed yaml.Unmarshal would discard.
+// ParsedTeam is one team from a maintainers.yaml file: its informational
+// name, its `managed` flag exactly as written (nil when absent), and its
+// members in file order, each with the line it appears on.
+type ParsedTeam struct {
+	Name    string
+	Managed *bool
+	Members []MaintainerEntry
+}
+
+// IsManaged mirrors .project's Team.IsManaged() (cncf/automation#602): a
+// team is managed unless it explicitly says `managed: false`. The team's
+// name never decides this.
+func (t ParsedTeam) IsManaged() bool {
+	return t.Managed == nil || *t.Managed
+}
+
+// ParseMaintainerTeams parses every team out of a maintainers.yaml body using
+// yaml.Node decoding, which preserves line numbers that a typed
+// yaml.Unmarshal would discard.
 //
-// Every team is treated as a maintainer team, regardless of its name.
-// Upstream (cncf/automation#602) dropped the requirement that this team be
-// named exactly "project-maintainers": a team is now included by the
-// absence of a `managed: false` flag, not by its name. This function does
-// not yet read that flag (see maintainer-d#173/#172) - as an interim rule
-// it treats every team as managed, which matches upstream's default for the
-// common case of a file that never sets `managed` at all. Once `managed` is
-// modeled, unmanaged teams should be excluded here instead of counted.
-func ParseProjectMaintainerEntries(body string) ([]MaintainerEntry, ParseStatus, string) {
+// Every team is returned, managed or not, so callers decide what to do with
+// unmanaged teams. A member listed on several teams appears in each of them;
+// within one team a repeated handle is kept once. The file is rejected when
+// it has no managed team, or when its managed teams have no members - the
+// same conditions .project's own validation enforces.
+func ParseMaintainerTeams(body string) ([]ParsedTeam, ParseStatus, string) {
 	var doc yaml.Node
 	if err := yaml.Unmarshal([]byte(body), &doc); err != nil {
 		return nil, ParseStatusInvalidYAML, err.Error()
@@ -335,8 +317,7 @@ func ParseProjectMaintainerEntries(body string) ([]MaintainerEntry, ParseStatus,
 		return nil, ParseStatusInvalidShape, "maintainers must contain at least one entry"
 	}
 
-	seen := make(map[string]MaintainerEntry)
-	teamsSeen := 0
+	teams := []ParsedTeam{}
 	for _, maintainerGroup := range maintainersNode.Content {
 		maintainerGroup = resolveAlias(maintainerGroup)
 		teamsNode := resolveAlias(mappingValue(maintainerGroup, "teams"))
@@ -345,51 +326,122 @@ func ParseProjectMaintainerEntries(body string) ([]MaintainerEntry, ParseStatus,
 		}
 		for _, team := range teamsNode.Content {
 			team = resolveAlias(team)
-			teamsSeen++
-			teamName := ""
+			parsed := ParsedTeam{}
 			if nameNode := resolveAlias(mappingValue(team, "name")); nameNode != nil && nameNode.Kind == yaml.ScalarNode {
-				teamName = nameNode.Value
+				parsed.Name = nameNode.Value
+			}
+			if managedNode := resolveAlias(mappingValue(team, "managed")); managedNode != nil {
+				if managedNode.Kind != yaml.ScalarNode || managedNode.ShortTag() != "!!bool" {
+					return nil, ParseStatusInvalidShape, fmt.Sprintf(
+						"team %q has a non-boolean managed value", parsed.Name)
+				}
+				managed := strings.EqualFold(managedNode.Value, "true")
+				parsed.Managed = &managed
 			}
 			membersNode := resolveAlias(mappingValue(team, "members"))
-			if membersNode == nil || membersNode.Kind != yaml.SequenceNode {
-				continue
+			if membersNode != nil && membersNode.Kind == yaml.SequenceNode {
+				seen := make(map[string]struct{})
+				for _, member := range membersNode.Content {
+					member = resolveAlias(member)
+					// A non-scalar member (e.g. `- {github: alice}`) has an
+					// empty Value; skipping it silently would report a parsed
+					// roster missing that maintainer, so the whole file must
+					// be rejected as malformed instead. ScalarNode also covers
+					// YAML nulls, booleans, and numbers (`- null`, `- 123`),
+					// so the string tag must be checked too, or those become
+					// bogus handles instead of being rejected.
+					if member.Kind != yaml.ScalarNode || member.ShortTag() != "!!str" {
+						return nil, ParseStatusInvalidShape, fmt.Sprintf(
+							"maintainer team member at line %d is not a plain string", member.Line)
+					}
+					normalized := normalizeHandle(member.Value)
+					if normalized == "" {
+						continue
+					}
+					if _, exists := seen[normalized]; exists {
+						continue
+					}
+					seen[normalized] = struct{}{}
+					parsed.Members = append(parsed.Members, MaintainerEntry{Handle: normalized, Line: member.Line, TeamName: parsed.Name})
+				}
 			}
-			for _, member := range membersNode.Content {
-				member = resolveAlias(member)
-				// A non-scalar member (e.g. `- {github: alice}`) has an
-				// empty Value; skipping it silently would report a parsed
-				// roster missing that maintainer, so the whole file must be
-				// rejected as malformed instead. ScalarNode also covers YAML
-				// nulls, booleans, and numbers (`- null`, `- 123`), so the
-				// string tag must be checked too, or those become bogus
-				// handles instead of being rejected.
-				if member.Kind != yaml.ScalarNode || member.ShortTag() != "!!str" {
-					return nil, ParseStatusInvalidShape, fmt.Sprintf(
-						"maintainer team member at line %d is not a plain string", member.Line)
-				}
-				normalized := normalizeHandle(member.Value)
-				if normalized == "" {
-					continue
-				}
-				if _, exists := seen[normalized]; exists {
-					continue
-				}
-				seen[normalized] = MaintainerEntry{Handle: normalized, Line: member.Line, TeamName: teamName}
-			}
+			teams = append(teams, parsed)
 		}
-	}
-	if len(seen) == 0 {
-		if teamsSeen == 0 {
-			return nil, ParseStatusInvalidShape, "no maintainer teams found"
-		}
-		return nil, ParseStatusInvalidShape, "maintainer teams have no members"
 	}
 
+	managedTeams := 0
+	managedMembers := 0
+	for _, team := range teams {
+		if team.IsManaged() {
+			managedTeams++
+			managedMembers += len(team.Members)
+		}
+	}
+	if managedTeams == 0 {
+		return nil, ParseStatusInvalidShape, "no managed team found"
+	}
+	if managedMembers == 0 {
+		return nil, ParseStatusInvalidShape, "managed teams have no members"
+	}
+	return teams, ParseStatusParsed, ""
+}
+
+// ManagedHandles returns the de-duplicated, sorted handles of every member of
+// a managed team - the set .project provisions CNCF resources to.
+func ManagedHandles(teams []ParsedTeam) []string {
+	seen := make(map[string]struct{})
+	for _, team := range teams {
+		if !team.IsManaged() {
+			continue
+		}
+		for _, member := range team.Members {
+			seen[member.Handle] = struct{}{}
+		}
+	}
+	result := make([]string, 0, len(seen))
+	for handle := range seen {
+		result = append(result, handle)
+	}
+	sort.Strings(result)
+	return result
+}
+
+// ManagedMemberCount is the displayed `.project` maintainer count: the number
+// of distinct members across managed teams.
+func ManagedMemberCount(teams []ParsedTeam) uint {
+	return uint(len(ManagedHandles(teams)))
+}
+
+// ParseProjectMaintainerEntries returns one entry per distinct managed-team
+// member, attributed to the first managed team (in file order) that lists
+// them, sorted by handle. Members only on unmanaged teams are left out.
+func ParseProjectMaintainerEntries(body string) ([]MaintainerEntry, ParseStatus, string) {
+	teams, status, parseErr := ParseMaintainerTeams(body)
+	if status != ParseStatusParsed {
+		return nil, status, parseErr
+	}
+	return managedEntries(teams), ParseStatusParsed, ""
+}
+
+func managedEntries(teams []ParsedTeam) []MaintainerEntry {
+	seen := make(map[string]MaintainerEntry)
+	for _, team := range teams {
+		if !team.IsManaged() {
+			continue
+		}
+		for _, member := range team.Members {
+			if _, exists := seen[member.Handle]; exists {
+				continue
+			}
+			seen[member.Handle] = member
+		}
+	}
 	result := make([]MaintainerEntry, 0, len(seen))
 	for _, entry := range seen {
 		result = append(result, entry)
 	}
-	return result, ParseStatusParsed, ""
+	sort.Slice(result, func(i, j int) bool { return result[i].Handle < result[j].Handle })
+	return result
 }
 
 // mappingValue returns the value node for key in a mapping node, or nil if
@@ -420,16 +472,14 @@ func mappingValue(node *yaml.Node, key string) *yaml.Node {
 	return nil
 }
 
+// ParseProjectMaintainerHandles returns the sorted, de-duplicated handles of
+// every managed-team member.
 func ParseProjectMaintainerHandles(body string) ([]string, ParseStatus, string) {
-	entries, status, parseErr := ParseProjectMaintainerEntries(body)
+	teams, status, parseErr := ParseMaintainerTeams(body)
 	if status != ParseStatusParsed {
 		return nil, status, parseErr
 	}
-	result := make([]string, 0, len(entries))
-	for _, entry := range entries {
-		result = append(result, entry.Handle)
-	}
-	return result, ParseStatusParsed, ""
+	return ManagedHandles(teams), ParseStatusParsed, ""
 }
 
 func normalizeHandle(raw string) string {

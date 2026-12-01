@@ -1,5 +1,5 @@
-// desentinel-links identifies (and, with -apply, severs) maintainer_projects
-// links created by the sentinel-email collision bug in
+// desentinel-links identifies (and, with -apply, severs) the project team
+// memberships created by the sentinel-email collision bug in
 // db.UpsertMaintainerWithIdentity: when a maintainer's identity could not be
 // resolved, the auto-add flow looked up existing maintainers by
 // email="EMAIL_MISSING" and matched whichever maintainer happened to hold
@@ -20,7 +20,7 @@
 //     uses) and flags the link only if neither the maintainer's GitHub
 //     handle nor name appears in it.
 //
-// In -apply mode the tool deletes the maintainer_projects row for every
+// In -apply mode the tool deletes the project team memberships for every
 // flagged link and records a SEVER_SENTINEL_MAINTAINER_LINK audit event
 // referencing the evidence used.
 package main
@@ -130,7 +130,7 @@ func main() {
 // findBadLinks scans ADD_DOT_PROJECT_MAINTAINER audit log entries for
 // mode="linked" events against the EMAIL_MISSING sentinel - the signature of
 // the sentinel-collision bug - and classifies each still-existing
-// maintainer_projects row as proven or corroborated bad, or leaves it
+// project team membership as proven or corroborated bad, or leaves it
 // unflagged if neither check finds evidence.
 func findBadLinks(ctx context.Context, conn *gorm.DB, liveCheck bool) ([]badLink, error) {
 	var logs []model.AuditLog
@@ -200,8 +200,9 @@ func findBadLinks(ctx context.Context, conn *gorm.DB, liveCheck bool) ([]badLink
 		}
 
 		var linkCount int64
-		if err := conn.Model(&model.MaintainerProject{}).
-			Where("maintainer_id = ? AND project_id = ?", maintainerID, projectID).
+		if err := conn.Table("project_team_maintainers AS ptm").
+			Joins("JOIN project_teams pt ON pt.id = ptm.project_team_id AND pt.deleted_at IS NULL").
+			Where("ptm.maintainer_id = ? AND pt.project_id = ?", maintainerID, projectID).
 			Count(&linkCount).Error; err != nil {
 			return nil, fmt.Errorf("check link maintainer=%d project=%d: %w", maintainerID, projectID, err)
 		}
@@ -288,7 +289,10 @@ func severLink(conn *gorm.DB, l badLink) (bool, error) {
 		}
 	}()
 
-	result := tx.Exec("DELETE FROM maintainer_projects WHERE maintainer_id = ? AND project_id = ?", l.MaintainerID, l.ProjectID)
+	result := tx.Exec(`DELETE FROM project_team_maintainers
+		WHERE maintainer_id = ?
+		  AND project_team_id IN (SELECT id FROM project_teams WHERE project_id = ? AND deleted_at IS NULL)`,
+		l.MaintainerID, l.ProjectID)
 	if result.Error != nil {
 		tx.Rollback()
 		return false, result.Error
@@ -313,10 +317,10 @@ func severLink(conn *gorm.DB, l badLink) (bool, error) {
 		return false, err
 	}
 
-	message := fmt.Sprintf("severed bad maintainer_projects link for maintainer %d / project %d (%s), evidence=%s",
+	message := fmt.Sprintf("severed bad project team membership for maintainer %d / project %d (%s), evidence=%s",
 		maintainerID, projectID, l.ProjectName, l.Tier)
 	if l.FoundName != "" {
-		message = fmt.Sprintf("severed bad maintainer_projects link for maintainer %d / project %d (%s): audit trail shows it belongs to %q, not %q",
+		message = fmt.Sprintf("severed bad project team membership for maintainer %d / project %d (%s): audit trail shows it belongs to %q, not %q",
 			maintainerID, projectID, l.ProjectName, l.FoundName, l.Maintainer.Name)
 	}
 

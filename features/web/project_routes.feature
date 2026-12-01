@@ -35,3 +35,13 @@ Feature: Project route navigation
     Then the dot-project roll call shows the persisted discovery summary
     And the dot-project roll call lists the tracked .project files
     And the dot-project roll call renders the cached maintainer file as formatted YAML
+
+  Scenario: Staff can see which .project teams are unmanaged
+    Given a project exists with reconciliation routes
+    When I open the project github route
+    And I open the DOT-PROJECT ROLL CALL route
+    Then the dot-project roll call marks the unmanaged teams
+
+  Scenario: Staff can preview a roster pull request for a project that has not adopted .project
+    When I open the DOT-PROJECT ROLL CALL route of a project that has not adopted .project
+    Then the dot-project roll call previews a pull request adding the maintainers missing from the file

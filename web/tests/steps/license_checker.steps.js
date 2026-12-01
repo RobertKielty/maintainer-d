@@ -59,6 +59,36 @@ const activeInvitationSection = (world) =>
 
 const activeInvitationRows = (world) => activeInvitationSection(world).locator("tbody tr");
 
+const sectionByHeading = (world, name) =>
+  world.page.getByRole("heading", { name, exact: true }).locator("..").locator("..");
+
+const projectTeamFilter = (world) =>
+  activeInvitationSection(world).getByRole("combobox", { name: "Project team" });
+
+// Maintainer names in the eligible table, from each row's maintainer link.
+const visibleEligibleNames = async (world) => {
+  const names = await activeInvitationRows(world).locator("td:nth-child(2)").allTextContents();
+  return names.map((name) => name.trim()).sort((a, b) => a.localeCompare(b));
+};
+
+const tickedEligibleNames = async (world) => {
+  const rows = activeInvitationRows(world);
+  const count = await rows.count();
+  const names = [];
+  for (let index = 0; index < count; index += 1) {
+    const row = rows.nth(index);
+    if (await row.getByRole("checkbox").isChecked()) {
+      names.push((await row.locator("td:nth-child(2)").textContent()).trim());
+    }
+  }
+  return names.sort((a, b) => a.localeCompare(b));
+};
+
+const eligibleRow = (world, name) =>
+  activeInvitationRows(world).filter({
+    has: world.page.getByRole("link", { name, exact: true }),
+  });
+
 Given("the project has selected FOSSA", function () {
   if (!this.projectName) {
     this.projectName = projectNames.fossaPartial;
@@ -102,6 +132,14 @@ Given("invitations are recorded with statuses pending, accepted, expired, and er
 
 Given("a registered maintainer is missing an email address", function () {
   this.projectName = projectNames.fossaMissingEmail;
+});
+
+Given("the project's FOSSA team has members recorded", function () {
+  this.projectName = projectNames.fossaFull;
+});
+
+Given("the project's maintainers are on managed and unmanaged project teams", function () {
+  this.projectName = projectNames.fossaPartial;
 });
 
 Given("the project has selected a non-FOSSA license checker", function () {
@@ -174,7 +212,9 @@ Then("the PENDING INVITATIONS table is shown with headings", async function (tab
   });
   const section = this.page.getByRole("heading", { name: "PENDING INVITATIONS" }).locator("..").locator("..");
   for (const header of table.raw()[0] || []) {
-    await expect(section.getByRole("columnheader", { name: header })).toBeVisible({ timeout: 15000 });
+    await expect(section.getByRole("columnheader", { name: header, exact: true })).toBeVisible({
+      timeout: 15000,
+    });
   }
 });
 
@@ -283,7 +323,9 @@ Then("I see a note that the maintainer email is missing", async function () {
 });
 
 Then("the maintainer is not eligible for FOSSA invites", async function () {
-  await expect(this.page.getByText("Not eligible for invites")).toBeVisible({ timeout: 15000 });
+  await expect(this.page.getByRole("heading", { name: /not eligible for invites/i })).toBeVisible({
+    timeout: 15000,
+  });
 });
 
 Then("I see a message that the project has not selected FOSSA", async function () {
@@ -369,3 +411,123 @@ Then("the existing FOSSA onboarding process runs for the project", async functio
     this.page.getByRole("link", { name: this.projectName }).waitFor({ timeout: 15000 }),
   ]);
 });
+
+Then("the CNCF FOSSA TEAM table has a {string} column", async function (header) {
+  const section = sectionByHeading(this, "CNCF FOSSA TEAM");
+  await expect(section.getByRole("columnheader", { name: header, exact: true })).toBeVisible({
+    timeout: 15000,
+  });
+});
+
+Then("the {string} filter offers", async function (label, table) {
+  const expected = table.raw().map((row) => row[0].trim());
+  const select = activeInvitationSection(this).getByRole("combobox", { name: label });
+  await expect(select).toBeVisible({ timeout: 15000 });
+  await expect(select.locator("option")).toHaveText(expected, { timeout: 15000 });
+});
+
+When("I filter the eligible maintainers by project team {string}", async function (team) {
+  const select = projectTeamFilter(this);
+  await expect(select).toBeVisible({ timeout: 15000 });
+  await select.selectOption({ label: team });
+});
+
+Then("the eligible maintainers shown are", async function (table) {
+  const expected = table
+    .raw()
+    .map((row) => row[0].trim())
+    .sort((a, b) => a.localeCompare(b));
+  await expect.poll(async () => visibleEligibleNames(this), { timeout: 15000 }).toEqual(expected);
+});
+
+Then("the eligible maintainers shown include {string}", async function (name) {
+  await expect(eligibleRow(this, name)).toHaveCount(1, { timeout: 15000 });
+});
+
+Then("the eligible maintainers shown do not include {string}", async function (name) {
+  await expect(activeInvitationRows(this).first()).toBeVisible({ timeout: 15000 });
+  await expect(eligibleRow(this, name)).toHaveCount(0, { timeout: 15000 });
+});
+
+Then(
+  "the eligible maintainer {string} has project team {string}",
+  async function (name, teams) {
+    const row = eligibleRow(this, name);
+    await expect(row).toHaveCount(1, { timeout: 15000 });
+    await expect(row.locator("td:nth-child(3)")).toHaveText(teams, { timeout: 15000 });
+  }
+);
+
+When("I select all visible eligible maintainers", async function () {
+  const selectAll = activeInvitationSection(this).getByRole("checkbox", { name: "Select all visible" });
+  await expect(selectAll).toBeEnabled({ timeout: 15000 });
+  await selectAll.check();
+});
+
+Then("the ticked eligible maintainers are", async function (table) {
+  const expected = table
+    .raw()
+    .map((row) => row[0].trim())
+    .sort((a, b) => a.localeCompare(b));
+  await expect.poll(async () => tickedEligibleNames(this), { timeout: 15000 }).toEqual(expected);
+});
+
+When("I tick the eligible maintainer {string}", async function (name) {
+  const checkbox = activeInvitationSection(this).getByRole("checkbox", {
+    name: `Select ${name}`,
+    exact: true,
+  });
+  await expect(checkbox).toBeVisible({ timeout: 15000 });
+  await checkbox.check();
+});
+
+// Other features in the same run edit seeded maintainers' emails (the suite
+// seeds once), so resolve the maintainer's current email from the bff rather
+// than hard-coding the seeded one.
+const resolveMaintainerEmail = async (world, name) => {
+  const search = await world.page.request.get(
+    `${world.bffBaseUrl}/api/search?query=${encodeURIComponent(name)}`
+  );
+  if (!search.ok()) {
+    throw new Error(`Failed to search maintainer: ${search.status()}`);
+  }
+  const data = await search.json();
+  const maintainer = (data.maintainers || []).find((item) => item.name === name);
+  if (!maintainer) {
+    throw new Error(`Maintainer ${name} not found in search results.`);
+  }
+  const detail = await world.page.request.get(`${world.bffBaseUrl}/api/maintainers/${maintainer.id}`);
+  if (!detail.ok()) {
+    throw new Error(`Failed to load maintainer ${name}: ${detail.status()}`);
+  }
+  const { email } = await detail.json();
+  if (!email) {
+    throw new Error(`Maintainer ${name} has no email.`);
+  }
+  return email.toLowerCase();
+};
+
+Then("the PENDING INVITATIONS table lists an invitation for {string}", async function (name) {
+  const email = await resolveMaintainerEmail(this, name);
+  const section = sectionByHeading(this, "PENDING INVITATIONS");
+  await expect(section.locator("tbody tr").filter({ hasText: email })).toHaveCount(1, { timeout: 15000 });
+});
+
+Then("the PENDING INVITATIONS table does not list an invitation for {string}", async function (name) {
+  const email = await resolveMaintainerEmail(this, name);
+  const section = sectionByHeading(this, "PENDING INVITATIONS");
+  await expect(section.locator("tbody tr").filter({ hasText: email })).toHaveCount(0, { timeout: 15000 });
+});
+
+Then(
+  "the NOT ELIGIBLE FOR INVITES table lists {string} on project team {string} with reason {string}",
+  async function (name, teams, reason) {
+    const section = sectionByHeading(this, "NOT ELIGIBLE FOR INVITES");
+    const row = section.locator("tbody tr").filter({
+      has: this.page.getByRole("link", { name, exact: true }),
+    });
+    await expect(row).toHaveCount(1, { timeout: 15000 });
+    await expect(row.locator("td:nth-child(3)")).toHaveText(teams, { timeout: 15000 });
+    await expect(row.locator("td:nth-child(5)")).toHaveText(reason, { timeout: 15000 });
+  }
+);

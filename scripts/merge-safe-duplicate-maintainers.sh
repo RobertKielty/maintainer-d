@@ -17,7 +17,7 @@ set -euo pipefail
 #
 # The canonical (surviving) record is the OLDEST in the group (created_at asc,
 # then id asc). Foreign-key references on the duplicates
-#   - maintainer_projects
+#   - project_team_maintainers (team memberships)
 #   - maintainer_identity_observations
 #   - audit_logs
 #   - remote_team_users
@@ -177,7 +177,18 @@ with base as (
     m.name,
     m.email,
     m.git_hub_email,
-    m.maintainer_status,
+    -- Derived standing (stored status was retired in favour of project teams):
+    -- active on a managed team anywhere, emeritus if only on unmanaged teams.
+    (
+      select case
+               when bool_or(pt.managed is null or pt.managed) then 'active'
+               when count(*) > 0 then 'emeritus'
+               else 'none'
+             end
+        from project_team_maintainers ptm
+        join project_teams pt on pt.id = ptm.project_team_id and pt.deleted_at is null
+       where ptm.maintainer_id = m.id
+    ) as standing,
     m.created_at,
     lower(btrim(m.git_hub_account)) as norm_gh,
     nullif(btrim(m.lfx_user_id), '') as lfx,
@@ -250,7 +261,7 @@ select
   db.id as maintainer_id,
   db.name,
   db.email,
-  db.maintainer_status,
+  db.standing,
   db.created_at,
   first_value(db.id) over (
     partition by db.norm_gh
@@ -303,31 +314,32 @@ begin
      where norm_gh = g.norm_gh
        and maintainer_id <> g.canonical_id;
 
-    select maintainer_status
+    select standing
       into v_status
       from safe_members
      where maintainer_id = g.canonical_id
      limit 1;
 
     -- Project set before = union of memberships across every record in the group.
-    select array_agg(distinct mp.project_id order by mp.project_id)
+    select array_agg(distinct pt.project_id order by pt.project_id)
       into v_before
-      from maintainer_projects mp
-      join safe_members sm on sm.maintainer_id = mp.maintainer_id
+      from project_team_maintainers ptm
+      join project_teams pt on pt.id = ptm.project_team_id and pt.deleted_at is null
+      join safe_members sm on sm.maintainer_id = ptm.maintainer_id
      where sm.norm_gh = g.norm_gh;
 
-    -- Move project memberships: add the canonical's missing ones, then drop the
-    -- duplicates' rows. The composite PK on (maintainer_id, project_id) means a
-    -- plain UPDATE would collide where both already share a project, so insert
-    -- on-conflict-do-nothing and delete instead.
-    insert into maintainer_projects (maintainer_id, project_id, joined_at)
-    select g.canonical_id, mp.project_id, min(mp.joined_at)
-      from maintainer_projects mp
-     where mp.maintainer_id = any(v_dups)
-     group by mp.project_id
-    on conflict (maintainer_id, project_id) do nothing;
+    -- Move team memberships: add the canonical's missing ones, then drop the
+    -- duplicates' rows. The composite PK on (project_team_id, maintainer_id)
+    -- means a plain UPDATE would collide where both are already on a team, so
+    -- insert on-conflict-do-nothing and delete instead.
+    insert into project_team_maintainers (project_team_id, maintainer_id, joined_at)
+    select ptm.project_team_id, g.canonical_id, min(ptm.joined_at)
+      from project_team_maintainers ptm
+     where ptm.maintainer_id = any(v_dups)
+     group by ptm.project_team_id
+    on conflict (project_team_id, maintainer_id) do nothing;
 
-    delete from maintainer_projects
+    delete from project_team_maintainers
      where maintainer_id = any(v_dups);
 
     update maintainer_identity_observations
@@ -358,10 +370,11 @@ begin
     get diagnostics v_del = row_count;
 
     -- Project set after = memberships now held by the canonical alone.
-    select array_agg(distinct mp.project_id order by mp.project_id)
+    select array_agg(distinct pt.project_id order by pt.project_id)
       into v_after
-      from maintainer_projects mp
-     where mp.maintainer_id = g.canonical_id;
+      from project_team_maintainers ptm
+      join project_teams pt on pt.id = ptm.project_team_id and pt.deleted_at is null
+     where ptm.maintainer_id = g.canonical_id;
 
     if coalesce(v_before, '{}'::bigint[]) is distinct from coalesce(v_after, '{}'::bigint[]) then
       raise exception
@@ -446,17 +459,18 @@ begin
         db.email,
         db.git_hub_email,
         db.lfx,
-        db.maintainer_status,
+        db.standing,
         db.created_at::date as created
       from dup_base db
       where db.norm_gh = g.norm_gh
       order by db.created_at asc, db.id asc
     loop
       -- Count and list projects for this specific maintainer record
-      select count(distinct mp.project_id)
+      select count(distinct pt.project_id)
         into v_proj_cnt
-        from maintainer_projects mp
-       where mp.maintainer_id = r.id;
+        from project_team_maintainers ptm
+        join project_teams pt on pt.id = ptm.project_team_id and pt.deleted_at is null
+       where ptm.maintainer_id = r.id;
 
       insert into review_report(line) values
         (format('  -- record id=%s  created=%s', r.id, r.created)),
@@ -464,7 +478,7 @@ begin
         (format('     email        : %s', coalesce(r.email,         '<null>'))),
         (format('     github email : %s', coalesce(r.git_hub_email, '<null>'))),
         (format('     lfx          : %s', coalesce(r.lfx,           '<null>'))),
-        (format('     status       : %s', coalesce(r.maintainer_status, '<blank>'))),
+        (format('     standing     : %s', coalesce(r.standing, '<blank>'))),
         (format('     web          : %s/maintainers/%s', v_web, r.id)),
         (format('     projects (%s):', v_proj_cnt));
 
@@ -476,10 +490,14 @@ begin
           nullif(btrim(p.maintainer_ref),       '')      as legacy_ref,
           nullif(btrim(p.dot_project_yaml_ref), '')      as yaml_ref,
           coalesce(st.maintainers_file_exists, false)    as yaml_exists
-        from maintainer_projects mp
+        from (
+          select distinct pt.project_id
+            from project_team_maintainers ptm
+            join project_teams pt on pt.id = ptm.project_team_id and pt.deleted_at is null
+           where ptm.maintainer_id = r.id
+        ) mp
         join projects p             on p.id = mp.project_id and p.deleted_at is null
         left join dot_project_sync_states st on st.project_id = p.id
-        where mp.maintainer_id = r.id
         order by p.name, p.id
       loop
         insert into review_report(line) values

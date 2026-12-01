@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"testing"
 	"time"
@@ -634,4 +635,126 @@ func TestEnrichCandidateStopsWithoutErrorRowsWhenRunContextIsDone(t *testing.T) 
 			assert.Empty(t, observed, "no observation may be written for a run-context expiry - it would overwrite a previously good row")
 		})
 	}
+}
+
+// recordingUserSearcher records the GitHub handle of every SearchUsers call
+// and returns no match, so each searched candidate is one LFX lookup.
+type recordingUserSearcher struct {
+	searched []string
+}
+
+func (f *recordingUserSearcher) SearchUsers(_ context.Context, query UserSearch) ([]User, error) {
+	if query.GitHubID != "" {
+		f.searched = append(f.searched, query.GitHubID)
+	} else if query.Username != "" {
+		f.searched = append(f.searched, query.Username)
+	}
+	return nil, nil
+}
+
+func (f *recordingUserSearcher) GetUserIdentities(context.Context, string) ([]Identity, error) {
+	return nil, nil
+}
+
+func lookedUpHandles(searched []string) []string {
+	seen := map[string]struct{}{}
+	result := []string{}
+	for _, handle := range searched {
+		if _, ok := seen[handle]; ok {
+			continue
+		}
+		seen[handle] = struct{}{}
+		result = append(result, handle)
+	}
+	return result
+}
+
+func managedRosterBody(managedCount int) string {
+	body := "maintainers:\n  - teams:\n      - name: maintainers\n        members:\n"
+	for i := 0; i < managedCount; i++ {
+		body += fmt.Sprintf("          - member-%03d\n", i)
+	}
+	body += "      - name: emeritus\n        managed: false\n        members:\n          - former-lead\n"
+	return body
+}
+
+func enrichManagedRoster(t *testing.T, body string, maxLookups int) ([]string, []model.MaintainerIdentityObservation, dotproject.EnrichmentSummary) {
+	t.Helper()
+	observed := []model.MaintainerIdentityObservation{}
+	searcher := &recordingUserSearcher{}
+	enricher := &Enricher{
+		Store: capturingObservationStore{
+			maintainers: map[string]model.Maintainer{},
+			observed:    &observed,
+		},
+		Client:     searcher,
+		MaxLookups: maxLookups,
+	}
+	summary, err := enricher.EnrichProject(context.Background(), model.Project{Model: gorm.Model{ID: 1}, Name: "Tekton"}, &dotproject.DiscoveryResult{
+		MaintainersFile: dotproject.FileDiscovery{Exists: true, Body: body},
+	})
+	require.NoError(t, err)
+	return lookedUpHandles(searcher.searched), observed, summary
+}
+
+func TestEnricherNeverLooksUpUnmanagedOnlyMembers(t *testing.T) {
+	t.Parallel()
+
+	looked, observed, _ := enrichManagedRoster(t, managedRosterBody(3), 0)
+	assert.Equal(t, []string{"member-000", "member-001", "member-002"}, looked)
+	for _, observation := range observed {
+		assert.NotEqual(t, "github:former-lead", observation.SourceRef, "an unmanaged-only member must get no LFX observation")
+	}
+}
+
+func TestEnricherLooksUpEveryManagedMemberWhenCapRaised(t *testing.T) {
+	t.Parallel()
+
+	looked, observed, summary := enrichManagedRoster(t, managedRosterBody(120), 200)
+	assert.Len(t, looked, 120)
+	assert.Equal(t, 0, summary.SkippedLimit)
+
+	refs := map[string]struct{}{}
+	for _, observation := range observed {
+		refs[observation.SourceRef] = struct{}{}
+	}
+	for i := 0; i < 120; i++ {
+		_, ok := refs[fmt.Sprintf("github:member-%03d", i)]
+		assert.True(t, ok, "member-%03d should have an LFX observation recorded", i)
+	}
+}
+
+func TestEnricherDefaultCapLooksUpSameMembersEveryRun(t *testing.T) {
+	t.Parallel()
+
+	body := managedRosterBody(120)
+	first, _, summary := enrichManagedRoster(t, body, 100)
+	second, _, _ := enrichManagedRoster(t, body, 100)
+
+	require.Len(t, first, 100)
+	assert.Equal(t, first, second, "the capped set must not depend on map iteration order")
+	assert.Equal(t, "member-000", first[0])
+	assert.Equal(t, "member-099", first[99])
+	assert.Equal(t, 20, summary.SkippedLimit)
+}
+
+func TestEnricherUsesTeamsCarriedOnDiscoveryResult(t *testing.T) {
+	t.Parallel()
+
+	managed := true
+	searcher := &recordingUserSearcher{}
+	observed := []model.MaintainerIdentityObservation{}
+	enricher := &Enricher{
+		Store:  capturingObservationStore{maintainers: map[string]model.Maintainer{}, observed: &observed},
+		Client: searcher,
+	}
+	_, err := enricher.EnrichProject(context.Background(), model.Project{Model: gorm.Model{ID: 1}}, &dotproject.DiscoveryResult{
+		// The body is deliberately unparseable: pre-parsed teams win.
+		MaintainersFile: dotproject.FileDiscovery{Exists: true, Body: "not: [valid"},
+		Teams: []dotproject.ParsedTeam{
+			{Name: "core", Managed: &managed, Members: []dotproject.MaintainerEntry{{Handle: "alice"}}},
+		},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"alice"}, lookedUpHandles(searcher.searched))
 }

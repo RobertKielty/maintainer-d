@@ -43,3 +43,17 @@ Then("I see the maintainer card for {string}", async function (name) {
 Then("I see the maintainer location {string}", async function (location) {
   await expect(this.page.getByText(location)).toBeVisible({ timeout: 10000 });
 });
+
+Then(
+  "the maintainer card lists {string} under {string} with team {string}",
+  async function (projectName, groupHeading, teamName) {
+    const group = this.page
+      .getByRole("heading", { name: groupHeading, exact: true })
+      .locator("..");
+    const chip = group
+      .locator('[class*="chipGroup"]')
+      .filter({ has: this.page.getByRole("link", { name: projectName, exact: true }) });
+    await expect(chip).toBeVisible({ timeout: 15000 });
+    await expect(chip.locator('[class*="chipTeams"]')).toContainText(teamName, { timeout: 15000 });
+  }
+);

@@ -75,13 +75,23 @@ BEGIN
     INSERT INTO maintainer_d_project_relation_counts VALUES ('maintainer_identity_observations', 0);
   END IF;
 
-  IF to_regclass('public.maintainer_projects') IS NOT NULL THEN
+  IF to_regclass('public.project_team_maintainers') IS NOT NULL THEN
     INSERT INTO maintainer_d_project_relation_counts
-    SELECT 'maintainer_projects', count(*)
-    FROM maintainer_projects
+    SELECT 'project_team_maintainers', count(*)
+    FROM project_team_maintainers ptm
+    JOIN project_teams pt ON pt.id = ptm.project_team_id
+    WHERE pt.project_id IN (SELECT project_id FROM maintainer_d_project_target);
+  ELSE
+    INSERT INTO maintainer_d_project_relation_counts VALUES ('project_team_maintainers', 0);
+  END IF;
+
+  IF to_regclass('public.project_teams') IS NOT NULL THEN
+    INSERT INTO maintainer_d_project_relation_counts
+    SELECT 'project_teams', count(*)
+    FROM project_teams
     WHERE project_id IN (SELECT project_id FROM maintainer_d_project_target);
   ELSE
-    INSERT INTO maintainer_d_project_relation_counts VALUES ('maintainer_projects', 0);
+    INSERT INTO maintainer_d_project_relation_counts VALUES ('project_teams', 0);
   END IF;
 
   IF to_regclass('public.maintainer_ref_caches') IS NOT NULL THEN
@@ -208,16 +218,31 @@ BEGIN
     INSERT INTO maintainer_d_project_deleted_counts VALUES ('maintainer_identity_observations', 0);
   END IF;
 
-  IF to_regclass('public.maintainer_projects') IS NOT NULL THEN
+  IF to_regclass('public.project_team_maintainers') IS NOT NULL THEN
     WITH deleted AS (
-      DELETE FROM maintainer_projects
+      DELETE FROM project_team_maintainers
+      WHERE project_team_id IN (
+        SELECT id FROM project_teams
+        WHERE project_id IN (SELECT project_id FROM maintainer_d_project_target)
+      )
+      RETURNING 1
+    )
+    INSERT INTO maintainer_d_project_deleted_counts
+    SELECT 'project_team_maintainers', count(*) FROM deleted;
+  ELSE
+    INSERT INTO maintainer_d_project_deleted_counts VALUES ('project_team_maintainers', 0);
+  END IF;
+
+  IF to_regclass('public.project_teams') IS NOT NULL THEN
+    WITH deleted AS (
+      DELETE FROM project_teams
       WHERE project_id IN (SELECT project_id FROM maintainer_d_project_target)
       RETURNING 1
     )
     INSERT INTO maintainer_d_project_deleted_counts
-    SELECT 'maintainer_projects', count(*) FROM deleted;
+    SELECT 'project_teams', count(*) FROM deleted;
   ELSE
-    INSERT INTO maintainer_d_project_deleted_counts VALUES ('maintainer_projects', 0);
+    INSERT INTO maintainer_d_project_deleted_counts VALUES ('project_teams', 0);
   END IF;
 
   IF to_regclass('public.maintainer_ref_caches') IS NOT NULL THEN

@@ -116,11 +116,19 @@ func (e *Enricher) candidates(project model.Project, result *dotproject.Discover
 		if err != nil {
 			return nil, err
 		}
-		handles, status, _ := dotproject.ParseProjectMaintainerHandles(result.MaintainersFile.Body)
-		if status != dotproject.ParseStatusParsed {
-			return candidates, nil
+		// Only members of managed teams are LFX candidates (a missing
+		// `managed` field means managed); people only on `managed: false`
+		// teams are never looked up. ManagedHandles is sorted, so the
+		// MaxLookups cap always cuts at the same handle.
+		teams := result.Teams
+		if teams == nil {
+			parsed, status, _ := dotproject.ParseMaintainerTeams(result.MaintainersFile.Body)
+			if status != dotproject.ParseStatusParsed {
+				return candidates, nil
+			}
+			teams = parsed
 		}
-		for _, handle := range handles {
+		for _, handle := range dotproject.ManagedHandles(teams) {
 			key := strings.ToLower(strings.TrimSpace(handle))
 			if key == "" {
 				continue

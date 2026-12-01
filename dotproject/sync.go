@@ -8,9 +8,11 @@ import (
 	"strings"
 	"time"
 
+	"maintainerd/db"
 	"maintainerd/model"
 
 	"github.com/google/go-github/v55/github"
+	"go.uber.org/zap"
 )
 
 const (
@@ -23,7 +25,11 @@ const (
 
 type SyncStore interface {
 	ListProjects() ([]model.Project, error)
-	PersistDotProjectSync(projectID uint, patch model.Project, state *model.DotProjectSyncState) error
+	// PersistDotProjectSync writes the sync state and project patch and, when
+	// teams is non-nil, reconciles the project's stored dot-project teams in
+	// the same transaction. nil leaves the stored teams untouched.
+	PersistDotProjectSync(projectID uint, patch model.Project, state *model.DotProjectSyncState, teams *[]db.TeamWithMemberIDs) error
+	GetMaintainerMapByGitHubAccount() (map[string]model.Maintainer, error)
 }
 
 type DiscoveryRunner interface {
@@ -79,6 +85,9 @@ type Syncer struct {
 	MaintainersFileVisitor func(project model.Project, file FileDiscovery)
 	Now                    func() time.Time
 	Progress               func(SyncProgress)
+	// Logger is optional; it reports team members skipped because no
+	// maintainer row exists for their handle.
+	Logger *zap.SugaredLogger
 }
 
 // SyncProgress reports which project a SyncAll run is currently visiting, so
@@ -317,7 +326,7 @@ func (s *Syncer) syncProject(ctx context.Context, project model.Project) (string
 		patch := project
 		patch.DotProjectLastSyncedAt = &now
 		patch.DotProjectAdoptionStatus = status
-		persistErr := s.Store.PersistDotProjectSync(project.ID, patch, state)
+		persistErr := s.Store.PersistDotProjectSync(project.ID, patch, state, nil)
 		if persistErr != nil {
 			return status, EnrichmentSummary{}, AutoAddSummary{}, nil, fmt.Errorf("persist sync error for project %d: %w", project.ID, persistErr)
 		}
@@ -340,8 +349,10 @@ func (s *Syncer) syncProject(ctx context.Context, project model.Project) (string
 	// Persisting it right after discovery let a deadline mid-enrichment mark
 	// a partially processed project as freshly synced, pushing it behind
 	// every older project on the next run and starving it indefinitely.
-	persist := func() error {
-		if err := s.Store.PersistDotProjectSync(project.ID, patch, state); err != nil {
+	// Only the final successful persist passes teams; every failure branch
+	// passes nil so the previously stored teams stay as they were.
+	persist := func(teams *[]db.TeamWithMemberIDs) error {
+		if err := s.Store.PersistDotProjectSync(project.ID, patch, state, teams); err != nil {
 			return fmt.Errorf("persist sync error for project %d: %w", project.ID, err)
 		}
 		return nil
@@ -356,7 +367,7 @@ func (s *Syncer) syncProject(ctx context.Context, project model.Project) (string
 			if ctx.Err() != nil {
 				patch.DotProjectLastSyncedAt = project.DotProjectLastSyncedAt
 			}
-			if persistErr := persist(); persistErr != nil {
+			if persistErr := persist(nil); persistErr != nil {
 				return status, enrichment, AutoAddSummary{}, gistReportRow, persistErr
 			}
 			// Fatality is decided at the source (lfx.PlatformAccessError wraps
@@ -376,16 +387,59 @@ func (s *Syncer) syncProject(ctx context.Context, project model.Project) (string
 			if ctx.Err() != nil {
 				patch.DotProjectLastSyncedAt = project.DotProjectLastSyncedAt
 			}
-			if persistErr := persist(); persistErr != nil {
+			if persistErr := persist(nil); persistErr != nil {
 				return status, enrichment, autoAdd, gistReportRow, persistErr
 			}
 			return status, enrichment, autoAdd, gistReportRow, err
 		}
 	}
-	if err := persist(); err != nil {
+	var teams *[]db.TeamWithMemberIDs
+	if result.Teams != nil {
+		resolved, err := s.resolveTeams(project, result.Teams)
+		if err != nil {
+			if persistErr := persist(nil); persistErr != nil {
+				return status, enrichment, autoAdd, gistReportRow, persistErr
+			}
+			return status, enrichment, autoAdd, gistReportRow, fmt.Errorf("resolve teams for project %d: %w", project.ID, err)
+		}
+		teams = &resolved
+	}
+	if err := persist(teams); err != nil {
 		return status, enrichment, autoAdd, gistReportRow, err
 	}
 	return status, enrichment, autoAdd, gistReportRow, nil
+}
+
+// resolveTeams maps each parsed team's member handles to maintainer IDs.
+// Handles with no maintainer row (e.g. a dry-run auto-add that created
+// nobody) are skipped; they join their team on a later sync once the
+// maintainer exists.
+func (s *Syncer) resolveTeams(project model.Project, parsed []ParsedTeam) ([]db.TeamWithMemberIDs, error) {
+	byHandle, err := s.Store.GetMaintainerMapByGitHubAccount()
+	if err != nil {
+		return nil, err
+	}
+	teams := make([]db.TeamWithMemberIDs, 0, len(parsed))
+	for _, team := range parsed {
+		entry := db.TeamWithMemberIDs{Name: team.Name, Managed: team.Managed}
+		for _, member := range team.Members {
+			maintainer, ok := byHandle[NormalizeGitHubHandle(member.Handle)]
+			if !ok {
+				if s.Logger != nil {
+					s.Logger.Infow("skipping team member with no maintainer row",
+						"project_id", project.ID,
+						"project_name", project.Name,
+						"team", team.Name,
+						"github", member.Handle,
+					)
+				}
+				continue
+			}
+			entry.MemberIDs = append(entry.MemberIDs, maintainer.ID)
+		}
+		teams = append(teams, entry)
+	}
+	return teams, nil
 }
 
 func buildProjectPatch(now time.Time, status string, result *DiscoveryResult) model.Project {

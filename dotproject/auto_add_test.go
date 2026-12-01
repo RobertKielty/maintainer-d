@@ -62,13 +62,12 @@ func (f *fakeAutoAddStore) UpsertMaintainerWithIdentity(projectID uint, name, em
 	if !ok {
 		f.nextID++
 		maintainer = model.Maintainer{
-			Model:            gorm.Model{ID: f.nextID},
-			Name:             strings.TrimSpace(name),
-			Email:            strings.TrimSpace(email),
-			GitHubAccount:    strings.TrimSpace(githubHandle),
-			LFXUserID:        strings.TrimSpace(lfxUserID),
-			MaintainerStatus: model.ActiveMaintainer,
-			Company:          model.Company{Name: company},
+			Model:         gorm.Model{ID: f.nextID},
+			Name:          strings.TrimSpace(name),
+			Email:         strings.TrimSpace(email),
+			GitHubAccount: strings.TrimSpace(githubHandle),
+			LFXUserID:     strings.TrimSpace(lfxUserID),
+			Company:       model.Company{Name: company},
 		}
 		f.maintainers[key] = maintainer
 		created = true
@@ -311,11 +310,10 @@ Graduated,Kubernetes,Alice Example,Acme,AliceExample
 
 	store := newFakeAutoAddStore()
 	existing := model.Maintainer{
-		Model:            gorm.Model{ID: 7},
-		Name:             "Alice Existing",
-		Email:            "alice.lfx@example.com",
-		GitHubAccount:    "aliceexample",
-		MaintainerStatus: model.ActiveMaintainer,
+		Model:         gorm.Model{ID: 7},
+		Name:          "Alice Existing",
+		Email:         "alice.lfx@example.com",
+		GitHubAccount: "aliceexample",
 	}
 	store.maintainers["aliceexample"] = existing
 	adder := &AutoMaintainerAdder{
@@ -751,4 +749,129 @@ func TestResolveDotProjectProvenanceUsesDefaultBranchNotPinnedSHA(t *testing.T) 
 	require.NotNil(t, dotProjectRow, "expected a dot-project observation to be recorded")
 	assert.Equal(t, 42, dotProjectRow.SourcePRNumber, "the commit's two merged PRs must disambiguate to the one based on the repo's default branch")
 	assert.Equal(t, provenance.ReviewStateApproved, dotProjectRow.SourceReviewState)
+}
+
+func TestAutoMaintainerAdderCreatesUnmanagedOnlyMembersWithoutLFX(t *testing.T) {
+	t.Parallel()
+
+	store := newFakeAutoAddStore()
+	lfxResolver := &fakeLFXResolver{result: LFXIdentityResult{Confidence: "exact", UserID: "003-x"}}
+	adder := &AutoMaintainerAdder{
+		Store:              store,
+		LFX:                lfxResolver,
+		AutoAddMaintainers: true,
+	}
+
+	summary, err := adder.ProcessProject(context.Background(), model.Project{Model: gorm.Model{ID: 1}, Name: "Volcano"}, &DiscoveryResult{
+		MaintainersFile: FileDiscovery{Exists: true, Body: `maintainers:
+  - teams:
+      - name: maintainers
+        members:
+          - alice-example
+      - name: emeritus
+        managed: false
+        members:
+          - former-lead
+`},
+	})
+	require.NoError(t, err)
+
+	assert.Equal(t, 2, summary.Candidates)
+	assert.Equal(t, 2, summary.CreatedMaintainers)
+	assert.Equal(t, 1, lfxResolver.calls, "only the managed-team member is resolved against LFX")
+	formerLead, created := store.maintainers["former-lead"]
+	require.True(t, created, "an unmanaged-only member is created so it can appear under its team")
+	assert.Equal(t, "former-lead", formerLead.Name, "with no GitHub profile name the handle stands in")
+	assert.Equal(t, "EMAIL_MISSING", formerLead.Email)
+	assert.Empty(t, formerLead.LFXUserID)
+	var formerLeadObservation *model.MaintainerIdentityObservation
+	for i := range store.observed {
+		if store.observed[i].SourceRef == "github:former-lead" {
+			formerLeadObservation = &store.observed[i]
+		}
+	}
+	require.NotNil(t, formerLeadObservation, "an unmanaged-only member still gets a dot-project observation")
+	assert.Equal(t, provenance.SourceDotProject, formerLeadObservation.Source)
+	assert.Contains(t, formerLeadObservation.MatchReason, `"emeritus"`)
+	_, ok := store.maintainers["alice-example"]
+	require.True(t, ok)
+}
+
+func TestAutoMaintainerAdderAttributesToManagedTeam(t *testing.T) {
+	t.Parallel()
+
+	store := newFakeAutoAddStore()
+	existing := model.Maintainer{Model: gorm.Model{ID: 9}, Name: "Bob", GitHubAccount: "bob-example"}
+	store.maintainers["bob-example"] = existing
+	adder := &AutoMaintainerAdder{
+		Store:              store,
+		AutoAddMaintainers: true,
+	}
+
+	_, err := adder.ProcessProject(context.Background(), model.Project{Model: gorm.Model{ID: 1}, Name: "Volcano"}, &DiscoveryResult{
+		MaintainersFile: FileDiscovery{Exists: true, Body: `maintainers:
+  - teams:
+      - name: emeritus
+        managed: false
+        members:
+          - bob-example
+      - name: maintainers
+        members:
+          - bob-example
+`},
+	})
+	require.NoError(t, err)
+
+	assert.True(t, store.linked[existing.ID][1], "bob is on a managed team, so he is linked")
+	var dotProjectObservation *model.MaintainerIdentityObservation
+	for i := range store.observed {
+		if store.observed[i].Source == provenance.SourceDotProject {
+			dotProjectObservation = &store.observed[i]
+		}
+	}
+	require.NotNil(t, dotProjectObservation)
+	assert.Equal(t, `member of the "maintainers" team in .project/maintainers.yaml`, dotProjectObservation.MatchReason)
+	assert.Equal(t, 9, dotProjectObservation.SourceLine)
+}
+
+func TestAutoMaintainerAdderDryRunCountsUnmanagedOnlyMemberWithoutLFX(t *testing.T) {
+	t.Parallel()
+
+	store := newFakeAutoAddStore()
+	// The managed team's only member is already on the project, so the
+	// unmanaged-only member is the sole would-create candidate.
+	current := model.Maintainer{Model: gorm.Model{ID: 9}, Name: "Alice", GitHubAccount: "alice-example"}
+	store.maintainers["alice-example"] = current
+	store.linked[current.ID] = map[uint]bool{1: true}
+	lfxResolver := &fakeLFXResolver{result: LFXIdentityResult{Confidence: "exact", UserID: "003-x"}}
+	adder := &AutoMaintainerAdder{
+		Store:              store,
+		LFX:                lfxResolver,
+		AutoAddMaintainers: false,
+	}
+
+	summary, err := adder.ProcessProject(context.Background(), model.Project{Model: gorm.Model{ID: 1}, Name: "Volcano"}, &DiscoveryResult{
+		MaintainersFile: FileDiscovery{Exists: true, Body: `maintainers:
+  - teams:
+      - name: maintainers
+        members:
+          - alice-example
+      - name: emeritus
+        managed: false
+        members:
+          - former-lead
+`},
+	})
+	require.NoError(t, err)
+
+	assert.Equal(t, 2, summary.Candidates)
+	assert.Equal(t, 2, summary.DryRunCandidates)
+	assert.Equal(t, 1, summary.WouldCreateMaintainers)
+	require.Len(t, summary.WouldCreate, 1)
+	assert.Equal(t, "former-lead", summary.WouldCreate[0].GitHub)
+	assert.Equal(t, 0, lfxResolver.calls, "an unmanaged-only member is never resolved against LFX")
+	assert.Equal(t, 0, summary.LFXAttempted)
+	_, created := store.maintainers["former-lead"]
+	assert.False(t, created, "a dry run creates no maintainer")
+	assert.Len(t, store.maintainers, 1)
 }

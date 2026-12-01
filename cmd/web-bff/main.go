@@ -321,7 +321,6 @@ func main() {
 	mux.Handle("/api/projects/recent", s.withCORS(s.requireSession(http.HandlerFunc(s.handleRecentProjects))))
 	mux.Handle("/api/projects/", s.withCORS(s.requireSession(http.HandlerFunc(s.handleProject))))
 	mux.Handle("/api/search", s.withCORS(s.requireSession(http.HandlerFunc(s.handleSearch))))
-	mux.Handle("/api/maintainers/status", s.withCORS(s.requireSession(http.HandlerFunc(s.handleMaintainerStatusUpdate))))
 	mux.Handle("/api/maintainers/from-ref", s.withCORS(s.requireSession(http.HandlerFunc(s.handleMaintainerFromRef))))
 	mux.Handle("/api/maintainers/", s.withCORS(s.requireSession(http.HandlerFunc(s.handleMaintainer))))
 	mux.Handle("/api/audit", s.withCORS(s.requireSession(http.HandlerFunc(s.handleAudit))))
@@ -683,12 +682,21 @@ type maintainerSummary struct {
 }
 
 type projectMaintainerDetail struct {
-	ID              uint   `json:"id"`
-	Name            string `json:"name"`
-	GitHub          string `json:"github"`
-	InMaintainerRef bool   `json:"inMaintainerRef"`
-	Status          string `json:"status"`
-	Company         string `json:"company,omitempty"`
+	ID              uint     `json:"id"`
+	Name            string   `json:"name"`
+	GitHub          string   `json:"github"`
+	InMaintainerRef bool     `json:"inMaintainerRef"`
+	Standing        string   `json:"standing"`
+	Teams           []string `json:"teams"`
+	Company         string   `json:"company,omitempty"`
+}
+
+// projectTeamSummary is one of a project's teams in the project detail response.
+type projectTeamSummary struct {
+	Name      string `json:"name"`
+	Managed   bool   `json:"managed"`
+	Source    string `json:"source"`
+	MemberIDs []uint `json:"memberIds"`
 }
 
 type serviceSummary struct {
@@ -698,25 +706,28 @@ type serviceSummary struct {
 }
 
 type fossaTeamMemberSummary struct {
-	ID     uint   `json:"id"`
-	Name   string `json:"name"`
-	GitHub string `json:"github"`
-	Email  string `json:"email"`
+	ID     uint     `json:"id"`
+	Name   string   `json:"name"`
+	GitHub string   `json:"github"`
+	Email  string   `json:"email"`
+	Teams  []string `json:"teams"`
 }
 
 type fossaInviteIneligibleSummary struct {
-	ID     uint   `json:"id"`
-	Name   string `json:"name"`
-	GitHub string `json:"github"`
-	Email  string `json:"email"`
-	Reason string `json:"reason"`
+	ID     uint     `json:"id"`
+	Name   string   `json:"name"`
+	GitHub string   `json:"github"`
+	Email  string   `json:"email"`
+	Reason string   `json:"reason"`
+	Teams  []string `json:"teams"`
 }
 
 type fossaInviteCandidateSummary struct {
-	ID     uint   `json:"id"`
-	Name   string `json:"name"`
-	GitHub string `json:"github"`
-	Email  string `json:"email"`
+	ID     uint     `json:"id"`
+	Name   string   `json:"name"`
+	GitHub string   `json:"github"`
+	Email  string   `json:"email"`
+	Teams  []string `json:"teams"`
 }
 
 type maintainerRefStatus struct {
@@ -752,6 +763,8 @@ type projectDetailResponse struct {
 	OnboardingIssue                    string                         `json:"onboardingIssue,omitempty"`
 	MailingList                        string                         `json:"mailingList,omitempty"`
 	Maintainers                        []projectMaintainerDetail      `json:"maintainers"`
+	Teams                              []projectTeamSummary           `json:"teams"`
+	Adopted                            bool                           `json:"adopted"`
 	Services                           []serviceSummary               `json:"services"`
 	FossaTeamID                        *uint                          `json:"fossaTeamId,omitempty"`
 	FossaTeamName                      string                         `json:"fossaTeamName,omitempty"`
@@ -875,8 +888,9 @@ func (s *server) handleProjects(w http.ResponseWriter, r *http.Request) {
 		compactQuery := strings.NewReplacer(" ", "", "-", "", "_", "").Replace(strings.ToLower(query))
 		compactLike := "%" + compactQuery + "%"
 		base = base.
-			Joins("LEFT JOIN maintainer_projects mp ON mp.project_id = projects.id").
-			Joins("LEFT JOIN maintainers maint ON maint.id = mp.maintainer_id").
+			Joins("LEFT JOIN project_teams pt ON pt.project_id = projects.id AND pt.deleted_at IS NULL").
+			Joins("LEFT JOIN project_team_maintainers ptm ON ptm.project_team_id = pt.id").
+			Joins("LEFT JOIN maintainers maint ON maint.id = ptm.maintainer_id").
 			Joins("LEFT JOIN companies comp ON comp.id = maint.company_id").
 			Where(
 				"LOWER(projects.name) LIKE ? OR LOWER(projects.maintainer_ref) LIKE ? OR LOWER(maint.name) LIKE ? OR LOWER(maint.git_hub_account) LIKE ? OR LOWER(maint.location) LIKE ? OR LOWER(maint.country) LIKE ? OR LOWER(maint.timezone) LIKE ? OR LOWER(comp.name) LIKE ? OR REPLACE(REPLACE(REPLACE(LOWER(comp.name), ' ', ''), '-', ''), '_', '') LIKE ?",
@@ -916,10 +930,14 @@ func (s *server) handleProjects(w http.ResponseWriter, r *http.Request) {
 	if len(ids) > 0 {
 		var results []model.Project
 		if err := s.store.DB().
-			Preload("Maintainers").
 			Where("projects.id IN ?", ids).
 			Find(&results).Error; err != nil {
 			s.logger.Printf("web-bff: handleProjects load projects error: %v", err)
+			http.Error(w, "failed to load projects", http.StatusInternalServerError)
+			return
+		}
+		if err := s.store.LoadProjectMaintainers(db.ProjectPtrs(results)); err != nil {
+			s.logger.Printf("web-bff: handleProjects load maintainers error: %v", err)
 			http.Error(w, "failed to load projects", http.StatusInternalServerError)
 			return
 		}
@@ -1019,8 +1037,9 @@ func (s *server) handleRecentProjects(w http.ResponseWriter, r *http.Request) {
 	if maintainerFilter != "" {
 		like := "%" + strings.ToLower(maintainerFilter) + "%"
 		base = base.
-			Joins("LEFT JOIN maintainer_projects mp ON mp.project_id = projects.id").
-			Joins("LEFT JOIN maintainers maint ON maint.id = mp.maintainer_id").
+			Joins("LEFT JOIN project_teams pt ON pt.project_id = projects.id AND pt.deleted_at IS NULL").
+			Joins("LEFT JOIN project_team_maintainers ptm ON ptm.project_team_id = pt.id").
+			Joins("LEFT JOIN maintainers maint ON maint.id = ptm.maintainer_id").
 			Where(
 				"LOWER(maint.name) LIKE ? OR LOWER(maint.git_hub_account) LIKE ? OR LOWER(maint.location) LIKE ? OR LOWER(maint.country) LIKE ? OR LOWER(maint.timezone) LIKE ?",
 				like, like, like, like, like,
@@ -1092,10 +1111,14 @@ func (s *server) handleRecentProjects(w http.ResponseWriter, r *http.Request) {
 	var projects []model.Project
 	if len(ids) > 0 {
 		if err := s.store.DB().
-			Preload("Maintainers").
 			Where("projects.id IN ?", ids).
 			Find(&projects).Error; err != nil {
 			s.logger.Printf("web-bff: recent projects load error: %v", err)
+			http.Error(w, "failed to load projects", http.StatusInternalServerError)
+			return
+		}
+		if err := s.store.LoadProjectMaintainers(db.ProjectPtrs(projects)); err != nil {
+			s.logger.Printf("web-bff: recent projects load maintainers error: %v", err)
 			http.Error(w, "failed to load projects", http.StatusInternalServerError)
 			return
 		}
@@ -1283,11 +1306,13 @@ func (s *server) handleProject(w http.ResponseWriter, r *http.Request) {
 		refOnlyGitHub = []string{}
 	}
 
-	projectStatuses, err := s.store.ListMaintainerProjectStatuses(project.ID)
+	projectTeams, err := s.store.ListProjectTeams(project.ID)
 	if err != nil {
-		s.logger.Printf("web-bff: load maintainer statuses for project=%d failed: %v", project.ID, err)
+		s.logger.Printf("web-bff: load teams for project=%d failed: %v", project.ID, err)
 	}
-	maintainers := summarizeMaintainerDetails(project.Maintainers, refMatches, projectStatuses)
+	projectStandings := standingsFromTeams(projectTeams)
+	teamNames := teamNamesByMaintainer(projectTeams, false)
+	maintainers := summarizeMaintainerDetails(project.Maintainers, refMatches, projectStandings, teamNames)
 	services := make([]serviceSummary, 0, len(project.Services))
 	for _, service := range project.Services {
 		services = append(services, serviceSummary{
@@ -1441,11 +1466,10 @@ func (s *server) handleProject(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 
-			projectStatuses, statusErr := s.store.ListMaintainerProjectStatuses(project.ID)
-			if statusErr != nil {
-				s.logger.Printf("web-bff: load maintainer statuses for project=%d failed: %v", project.ID, statusErr)
+			for i := range fossaTeamMembers {
+				fossaTeamMembers[i].Teams = teamNamesFor(teamNames, fossaTeamMembers[i].ID)
 			}
-			fossaInviteIneligible = classifyIneligibleMaintainers(project.Maintainers, projectStatuses)
+			fossaInviteIneligible = classifyIneligibleMaintainers(project.Maintainers, projectStandings, teamNames)
 			if role == roleStaff {
 				invites, invitesErr := s.store.ListServiceInvitations(project.ID, serviceID)
 				if invitesErr != nil {
@@ -1462,7 +1486,7 @@ func (s *server) handleProject(w http.ResponseWriter, r *http.Request) {
 					}
 					s.logger.Printf("web-bff: build invite candidates project=%d remoteTeamID=%d fossaTeamEmails=%v pendingInviteEmails=%d",
 						project.ID, serviceTeam.RemoteTeamID, fossaTeamEmails, len(pendingInviteEmails))
-					fossaInviteCandidates = buildFossaInviteCandidates(project.Maintainers, projectStatuses, fossaTeamEmails, pendingInviteEmails)
+					fossaInviteCandidates = buildFossaInviteCandidates(project.Maintainers, projectStandings, teamNames, fossaTeamEmails, pendingInviteEmails)
 				}
 			}
 		}
@@ -1478,6 +1502,8 @@ func (s *server) handleProject(w http.ResponseWriter, r *http.Request) {
 		RefOnlyGitHub:             refOnlyGitHub,
 		RefLines:                  refLines,
 		Maintainers:               maintainers,
+		Teams:                     summarizeProjectTeams(projectTeams),
+		Adopted:                   projectAdoptedFromTeams(projectTeams),
 		Services:                  services,
 		FossaTeamID:               fossaTeamID,
 		FossaTeamName:             fossaTeamName,
@@ -1552,11 +1578,7 @@ func (s *server) handleProject(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if response.DotProjectMaintainerCache == nil && response.DotProjectAdoptionStatus == "not_found" {
-		projectStatuses, err := s.store.ListMaintainerProjectStatuses(project.ID)
-		if err != nil {
-			s.logger.Printf("web-bff: load maintainer statuses for project=%d failed: %v", project.ID, err)
-		}
-		response.DotProjectGeneratedMaintainersYaml = dotproject.GenerateMaintainersRosterYAML(activeProjectMaintainerGitHubHandles(project.Maintainers, projectStatuses))
+		response.DotProjectGeneratedMaintainersYaml = dotproject.GenerateMaintainersRosterYAML(activeProjectMaintainerGitHubHandles(project.Maintainers, projectStandings))
 	}
 	if project.OnboardingIssue != nil {
 		onboardingIssue := strings.TrimSpace(*project.OnboardingIssue)
@@ -1797,11 +1819,11 @@ func staffIdentityForSession(store *db.SQLStore, session *session) (*uint, strin
 	return staffID, staffName
 }
 
-func activeProjectMaintainerGitHubHandles(maintainers []model.Maintainer, projectStatuses map[uint]model.MaintainerStatus) []string {
+func activeProjectMaintainerGitHubHandles(maintainers []model.Maintainer, projectStandings map[uint]model.Standing) []string {
 	handles := make([]string, 0, len(maintainers))
 	seen := map[string]struct{}{}
 	for _, maintainer := range maintainers {
-		if projectStatuses[maintainer.ID].OrDefault(model.ActiveMaintainer) != model.ActiveMaintainer {
+		if projectStandings[maintainer.ID] != model.StandingActive {
 			continue
 		}
 		normalized := dotproject.NormalizeGitHubHandle(maintainer.GitHubAccount)
@@ -1896,11 +1918,11 @@ func (s *server) handleDotProjectPullRequest(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	projectStatuses, err := s.store.ListMaintainerProjectStatuses(project.ID)
+	projectStandings, err := s.store.ProjectStandings(project.ID)
 	if err != nil {
-		s.logger.Printf("web-bff: load maintainer statuses for project=%d failed: %v", project.ID, err)
+		s.logger.Printf("web-bff: load maintainer standings for project=%d failed: %v", project.ID, err)
 	}
-	patch, err := dotproject.BuildMaintainerRosterPatch(*syncState.MaintainersFileBody, activeProjectMaintainerGitHubHandles(project.Maintainers, projectStatuses))
+	patch, err := dotproject.BuildMaintainerRosterPatch(*syncState.MaintainersFileBody, activeProjectMaintainerGitHubHandles(project.Maintainers, projectStandings))
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusConflict)
 		return
@@ -2241,10 +2263,11 @@ type maintainerDetailResponse struct {
 }
 
 type maintainerProjectResponse struct {
-	ID     uint   `json:"id"`
-	Name   string `json:"name"`
-	Status string `json:"status"`
-	RefURL string `json:"refUrl,omitempty"`
+	ID       uint     `json:"id"`
+	Name     string   `json:"name"`
+	RefURL   string   `json:"refUrl,omitempty"`
+	Standing string   `json:"standing"`
+	Teams    []string `json:"teams"`
 }
 
 type maintainerIdentityObservationResponse struct {
@@ -2343,7 +2366,9 @@ func (s *server) handleMaintainer(w http.ResponseWriter, r *http.Request) {
 	}
 	id, err := parseIDParam(r.URL.Path, "/api/maintainers/")
 	if err != nil {
-		http.Error(w, "invalid maintainer id", http.StatusBadRequest)
+		// Non-numeric paths (e.g. the removed /api/maintainers/status) are
+		// not maintainer resources.
+		http.Error(w, "not found", http.StatusNotFound)
 		return
 	}
 	session := sessionFromContext(r.Context())
@@ -2648,26 +2673,31 @@ func (s *server) loadMaintainerWithRelations(id uint) (*model.Maintainer, error)
 	var maintainer model.Maintainer
 	if err := s.store.DB().
 		Preload("Company").
-		Preload("Projects").
 		First(&maintainer, id).Error; err != nil {
+		return nil, err
+	}
+	if err := s.store.LoadMaintainerProjects([]*model.Maintainer{&maintainer}); err != nil {
 		return nil, err
 	}
 	return &maintainer, nil
 }
 
 func (s *server) buildMaintainerDetailResponse(maintainer model.Maintainer, includeServices bool) maintainerDetailResponse {
-	projectStatuses, err := s.store.GetMaintainerProjectStatuses(maintainer.ID)
+	standings, err := s.store.MaintainerStandings(maintainer.ID)
 	if err != nil {
-		s.logger.Printf("web-bff: load project statuses for maintainer=%d failed: %v", maintainer.ID, err)
+		s.logger.Printf("web-bff: load project standings for maintainer=%d failed: %v", maintainer.ID, err)
+	}
+	maintainerTeams, err := s.store.ListMaintainerTeams(maintainer.ID)
+	if err != nil {
+		s.logger.Printf("web-bff: load teams for maintainer=%d failed: %v", maintainer.ID, err)
+	}
+	teamsByProject := make(map[uint][]model.ProjectTeam)
+	for _, team := range maintainerTeams {
+		teamsByProject[team.ProjectID] = append(teamsByProject[team.ProjectID], team)
 	}
 
-	activeOnAnyProject := false
 	projects := make([]maintainerProjectResponse, 0, len(maintainer.Projects))
 	for _, project := range maintainer.Projects {
-		status := projectStatuses[project.ID].OrDefault(model.ActiveMaintainer)
-		if status == model.ActiveMaintainer {
-			activeOnAnyProject = true
-		}
 		refURL := ""
 		if ref := strings.TrimSpace(project.LegacyMaintainerRef); ref != "" {
 			refURL = githubBlobURL(ref)
@@ -2678,30 +2708,15 @@ func (s *server) buildMaintainerDetailResponse(maintainer model.Maintainer, incl
 			}
 		}
 		projects = append(projects, maintainerProjectResponse{
-			ID:     project.ID,
-			Name:   project.Name,
-			Status: string(status),
-			RefURL: refURL,
+			ID:       project.ID,
+			Name:     project.Name,
+			RefURL:   refURL,
+			Standing: string(standings[project.ID]),
+			Teams:    sortedTeamNames(teamsByProject[project.ID], false),
 		})
 	}
 
-	// Not active anywhere: prefer a more specific status over the Archived
-	// fallback when any project has it, so an Emeritus/Retired maintainer
-	// doesn't display an incorrect "Archived" badge.
-	overallStatus := string(model.ArchivedMaintainer)
-	if activeOnAnyProject {
-		overallStatus = string(model.ActiveMaintainer)
-	} else {
-	preferredStatus:
-		for _, preferred := range []model.MaintainerStatus{model.EmeritusMaintainer, model.RetiredMaintainer} {
-			for _, status := range projectStatuses {
-				if status == preferred {
-					overallStatus = string(preferred)
-					break preferredStatus
-				}
-			}
-		}
-	}
+	overallStatus := overallStandingLabel(standings)
 
 	response := maintainerDetailResponse{
 		ID:          maintainer.ID,
@@ -2868,9 +2883,10 @@ func (s *server) loadMaintainerServiceProjects(maintainerID, serviceID uint) ([]
 	err := s.store.DB().
 		Model(&model.Project{}).
 		Distinct("projects.*").
-		Joins("JOIN maintainer_projects mp ON mp.project_id = projects.id").
+		Joins("JOIN project_teams pt ON pt.project_id = projects.id AND pt.deleted_at IS NULL").
+		Joins("JOIN project_team_maintainers ptm ON ptm.project_team_id = pt.id").
 		Joins("JOIN service_projects sp ON sp.project_id = projects.id").
-		Where("mp.maintainer_id = ? AND sp.service_id = ?", maintainerID, serviceID).
+		Where("ptm.maintainer_id = ? AND sp.service_id = ?", maintainerID, serviceID).
 		Order("projects.name asc").
 		Find(&projects).Error
 	return projects, err
@@ -3789,58 +3805,6 @@ type maintainerUpdateRequest struct {
 	CompanyID   *uint   `json:"companyId"`
 }
 
-type maintainerStatusUpdateRequest struct {
-	IDs       []uint `json:"ids"`
-	ProjectID uint   `json:"projectId"`
-	Status    string `json:"status"`
-}
-
-func (s *server) handleMaintainerStatusUpdate(w http.ResponseWriter, r *http.Request) {
-	if r.Method == http.MethodOptions {
-		w.WriteHeader(http.StatusNoContent)
-		return
-	}
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	session := sessionFromContext(r.Context())
-	if session == nil || session.Role != roleStaff {
-		http.Error(w, "forbidden", http.StatusForbidden)
-		return
-	}
-
-	var req maintainerStatusUpdateRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "invalid request", http.StatusBadRequest)
-		return
-	}
-	if len(req.IDs) == 0 {
-		http.Error(w, "no maintainer ids provided", http.StatusBadRequest)
-		return
-	}
-	if req.ProjectID == 0 {
-		http.Error(w, "projectId is required", http.StatusBadRequest)
-		return
-	}
-	status := model.MaintainerStatus(strings.TrimSpace(req.Status))
-	if !status.IsValid() {
-		http.Error(w, "invalid status", http.StatusBadRequest)
-		return
-	}
-
-	if err := s.store.UpdateMaintainersProjectStatus(req.IDs, req.ProjectID, status); err != nil {
-		s.logger.Printf("web-bff: maintainer status update failed ids=%v project=%d status=%s err=%v", req.IDs, req.ProjectID, status, err)
-		http.Error(w, "failed to update maintainers", http.StatusInternalServerError)
-		return
-	}
-
-	w.Header().Set(headerContentType, contentTypeJSON)
-	if err := json.NewEncoder(w).Encode(map[string]string{"status": "ok"}); err != nil {
-		s.logger.Printf("web-bff: handleMaintainerStatusUpdate encode error: %v", err)
-	}
-}
-
 type addMaintainerRequest struct {
 	ProjectID    uint   `json:"projectId"`
 	Name         string `json:"name"`
@@ -3934,6 +3898,18 @@ func (s *server) handleMaintainerFromRef(w http.ResponseWriter, r *http.Request)
 		}
 	}
 
+	// Refuse before upserting so an adopted project's request does not leave a
+	// new, unlinked maintainer record behind.
+	adopted, err := s.store.IsProjectAdopted(req.ProjectID)
+	if err != nil {
+		http.Error(w, "failed to load project", http.StatusInternalServerError)
+		return
+	}
+	if adopted {
+		writeProjectAdoptedConflict(w, s.projectDotProjectURL(req.ProjectID))
+		return
+	}
+
 	maintainer, err := s.store.UpsertMaintainer(req.ProjectID, req.Name, req.Email, req.GitHubHandle, req.Company)
 	if err != nil {
 		if errors.Is(err, db.ErrProjectNotFound) {
@@ -3941,6 +3917,18 @@ func (s *server) handleMaintainerFromRef(w http.ResponseWriter, r *http.Request)
 			return
 		}
 		http.Error(w, "failed to create maintainer", http.StatusInternalServerError)
+		return
+	}
+	if err := s.store.AddLegacyTeamMember(req.ProjectID, maintainer.ID); err != nil {
+		switch {
+		case errors.Is(err, db.ErrProjectAdopted):
+			writeProjectAdoptedConflict(w, s.projectDotProjectURL(req.ProjectID))
+		case errors.Is(err, db.ErrProjectNotFound):
+			http.Error(w, "project not found", http.StatusNotFound)
+		default:
+			s.logger.Printf("web-bff: add maintainer %d to legacy team of project %d failed: %v", maintainer.ID, req.ProjectID, err)
+			http.Error(w, "failed to link maintainer", http.StatusInternalServerError)
+		}
 		return
 	}
 
@@ -4319,11 +4307,15 @@ func (s *server) handleCompany(w http.ResponseWriter, r *http.Request) {
 
 	var maintainers []model.Maintainer
 	if err := s.store.DB().
-		Preload("Projects").
 		Where("company_id = ?", id).
 		Order("name").
 		Find(&maintainers).Error; err != nil {
 		s.logger.Printf("web-bff: handleCompany maintainers error: %v", err)
+		http.Error(w, "failed to load maintainers", http.StatusInternalServerError)
+		return
+	}
+	if err := s.store.LoadMaintainerProjects(db.MaintainerPtrs(maintainers)); err != nil {
+		s.logger.Printf("web-bff: handleCompany maintainer projects error: %v", err)
 		http.Error(w, "failed to load maintainers", http.StatusInternalServerError)
 		return
 	}
@@ -4497,11 +4489,12 @@ func (s *server) handleSearchPostgres(w http.ResponseWriter, query string, limit
 		}
 		var projectRows []maintainerProjectRow
 		if err := s.store.DB().Raw(`
-			SELECT mp.maintainer_id, p.id, p.name
-			FROM maintainer_projects mp
-			JOIN projects p ON p.id = mp.project_id
+			SELECT DISTINCT ptm.maintainer_id, p.id, p.name
+			FROM project_team_maintainers ptm
+			JOIN project_teams pt ON pt.id = ptm.project_team_id AND pt.deleted_at IS NULL
+			JOIN projects p ON p.id = pt.project_id
 			WHERE p.deleted_at IS NULL
-			  AND mp.maintainer_id IN ?
+			  AND ptm.maintainer_id IN ?
 			ORDER BY p.name`, maintainerIDs).Scan(&projectRows).Error; err != nil {
 			s.logger.Printf("web-bff: search maintainer projects error: %v", err)
 			http.Error(w, "failed to search maintainers", http.StatusInternalServerError)
@@ -4645,7 +4638,6 @@ func (s *server) handleSearchFallback(w http.ResponseWriter, query string, limit
 	}
 	if err := s.store.DB().
 		Preload("Company").
-		Preload("Projects").
 		Where(
 			"LOWER(name) LIKE ? OR LOWER(email) LIKE ? OR LOWER(git_hub_account) LIKE ?",
 			like,
@@ -4657,6 +4649,11 @@ func (s *server) handleSearchFallback(w http.ResponseWriter, query string, limit
 		Offset(maintainersOffset).
 		Find(&maintainers).Error; err != nil {
 		s.logger.Printf("web-bff: search maintainers error: %v", err)
+		http.Error(w, "failed to search maintainers", http.StatusInternalServerError)
+		return
+	}
+	if err := s.store.LoadMaintainerProjects(db.MaintainerPtrs(maintainers)); err != nil {
+		s.logger.Printf("web-bff: search maintainer projects error: %v", err)
 		http.Error(w, "failed to search maintainers", http.StatusInternalServerError)
 		return
 	}
@@ -5972,9 +5969,9 @@ func (s *server) handleFossaInvite(w http.ResponseWriter, r *http.Request) {
 		}
 		maintainers = filtered
 	}
-	projectStatuses, err := s.store.ListMaintainerProjectStatuses(project.ID)
+	projectStandings, err := s.store.ProjectStandings(project.ID)
 	if err != nil {
-		s.logger.Printf("web-bff: load maintainer statuses for project=%d failed: %v", project.ID, err)
+		s.logger.Printf("web-bff: load maintainer standings for project=%d failed: %v", project.ID, err)
 	}
 	serviceID, err := s.getFossaServiceID()
 	if err != nil {
@@ -5994,7 +5991,7 @@ func (s *server) handleFossaInvite(w http.ResponseWriter, r *http.Request) {
 			Errors:  map[string]string{},
 		}
 		for _, maintainer := range maintainers {
-			if projectStatuses[maintainer.ID] != model.ActiveMaintainer {
+			if projectStandings[maintainer.ID] != model.StandingActive {
 				resp.Skipped = append(resp.Skipped, maintainer.GitHubAccount)
 				continue
 			}
@@ -6045,7 +6042,7 @@ func (s *server) handleFossaInvite(w http.ResponseWriter, r *http.Request) {
 		Errors:  map[string]string{},
 	}
 	for _, maintainer := range maintainers {
-		if projectStatuses[maintainer.ID] != model.ActiveMaintainer {
+		if projectStandings[maintainer.ID] != model.StandingActive {
 			resp.Skipped = append(resp.Skipped, maintainer.GitHubAccount)
 			continue
 		}
@@ -6284,13 +6281,13 @@ func (s *server) handleFossaInviteRefresh(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	projectStatuses, err := s.store.ListMaintainerProjectStatuses(project.ID)
+	projectStandings, err := s.store.ProjectStandings(project.ID)
 	if err != nil {
-		s.logger.Printf("web-bff: load maintainer statuses for project=%d failed: %v", project.ID, err)
+		s.logger.Printf("web-bff: load maintainer standings for project=%d failed: %v", project.ID, err)
 	}
 	activeMaintainers := make(map[string]model.Maintainer)
 	for _, maintainer := range project.Maintainers {
-		if projectStatuses[maintainer.ID] != model.ActiveMaintainer {
+		if projectStandings[maintainer.ID] != model.StandingActive {
 			continue
 		}
 		for _, email := range maintainerServiceCandidateEmails(maintainer) {
@@ -6676,12 +6673,14 @@ func (s *server) ensureFossaTeam(project model.Project, client *fossa.Client) (*
 	return createdTeam, false, err
 }
 
-func classifyIneligibleMaintainers(maintainers []model.Maintainer, projectStatuses map[uint]model.MaintainerStatus) []fossaInviteIneligibleSummary {
+// classifyIneligibleMaintainers lists the maintainers who cannot be invited to
+// FOSSA and why; teamNames supplies each one's team names on the project.
+func classifyIneligibleMaintainers(maintainers []model.Maintainer, projectStandings map[uint]model.Standing, teamNames map[uint][]string) []fossaInviteIneligibleSummary {
 	results := make([]fossaInviteIneligibleSummary, 0)
 	for _, m := range maintainers {
 		var reasons []string
-		if projectStatuses[m.ID] != model.ActiveMaintainer {
-			reasons = append(reasons, "Not active")
+		if projectStandings[m.ID] != model.StandingActive {
+			reasons = append(reasons, "Not on a managed team")
 		}
 		email := strings.TrimSpace(m.Email)
 		github := strings.TrimSpace(m.GitHubAccount)
@@ -6704,12 +6703,16 @@ func classifyIneligibleMaintainers(maintainers []model.Maintainer, projectStatus
 			GitHub: github,
 			Email:  email,
 			Reason: strings.Join(reasons, ", "),
+			Teams:  teamNamesFor(teamNames, m.ID),
 		})
 	}
 	return results
 }
 
-func buildFossaInviteCandidates(maintainers []model.Maintainer, projectStatuses map[uint]model.MaintainerStatus, teamEmails []string, pendingInviteEmails map[string]struct{}) []fossaInviteCandidateSummary {
+// buildFossaInviteCandidates lists the active maintainers not yet on the FOSSA
+// team or invited to it; teamNames supplies each one's project team names
+// (managed teams first), like every other FOSSA list.
+func buildFossaInviteCandidates(maintainers []model.Maintainer, projectStandings map[uint]model.Standing, teamNames map[uint][]string, teamEmails []string, pendingInviteEmails map[string]struct{}) []fossaInviteCandidateSummary {
 	teamEmailSet := make(map[string]struct{}, len(teamEmails))
 	for _, email := range teamEmails {
 		normalized := strings.TrimSpace(email)
@@ -6725,7 +6728,7 @@ func buildFossaInviteCandidates(maintainers []model.Maintainer, projectStatuses 
 	}
 	results := make([]fossaInviteCandidateSummary, 0)
 	for _, m := range maintainers {
-		if projectStatuses[m.ID] != model.ActiveMaintainer {
+		if projectStandings[m.ID] != model.StandingActive {
 			continue
 		}
 		email := strings.TrimSpace(m.Email)
@@ -6759,6 +6762,7 @@ func buildFossaInviteCandidates(maintainers []model.Maintainer, projectStatuses 
 			Name:   name,
 			GitHub: github,
 			Email:  email,
+			Teams:  teamNamesFor(teamNames, m.ID),
 		})
 	}
 	return results
@@ -7823,7 +7827,7 @@ func summarizeMaintainers(maintainers []model.Maintainer) []maintainerSummary {
 	return result
 }
 
-func summarizeMaintainerDetails(maintainers []model.Maintainer, refMatches map[uint]bool, projectStatuses map[uint]model.MaintainerStatus) []projectMaintainerDetail {
+func summarizeMaintainerDetails(maintainers []model.Maintainer, refMatches map[uint]bool, projectStandings map[uint]model.Standing, teamNames map[uint][]string) []projectMaintainerDetail {
 	seen := make(map[string]struct{})
 	result := make([]projectMaintainerDetail, 0, len(maintainers))
 	for _, maintainer := range maintainers {
@@ -7845,7 +7849,8 @@ func summarizeMaintainerDetails(maintainers []model.Maintainer, refMatches map[u
 			Name:            name,
 			GitHub:          github,
 			InMaintainerRef: refMatches[maintainer.ID],
-			Status:          string(projectStatuses[maintainer.ID]),
+			Standing:        string(projectStandings[maintainer.ID]),
+			Teams:           teamNamesFor(teamNames, maintainer.ID),
 			Company:         strings.TrimSpace(maintainer.Company.Name),
 		})
 	}
@@ -8197,4 +8202,156 @@ func buildMaintainerRefLines(refBody string) map[string]string {
 		}
 	}
 	return result
+}
+
+// overallStandingLabel summarizes a maintainer's standings across projects:
+// "active" if active anywhere, else "emeritus" if emeritus anywhere, else "none".
+func overallStandingLabel(standings map[uint]model.Standing) string {
+	emeritus := false
+	for _, standing := range standings {
+		switch standing {
+		case model.StandingActive:
+			return string(model.StandingActive)
+		case model.StandingEmeritus:
+			emeritus = true
+		}
+	}
+	if emeritus {
+		return string(model.StandingEmeritus)
+	}
+	return "none"
+}
+
+// standingsFromTeams derives each maintainer's standing from a project's
+// teams: active when on at least one managed team, emeritus when only on
+// unmanaged teams. Maintainers on no team are absent.
+func standingsFromTeams(teams []model.ProjectTeam) map[uint]model.Standing {
+	standings := make(map[uint]model.Standing)
+	for _, team := range teams {
+		for _, member := range team.Maintainers {
+			if team.IsManaged() {
+				standings[member.ID] = model.StandingActive
+			} else if _, ok := standings[member.ID]; !ok {
+				standings[member.ID] = model.StandingEmeritus
+			}
+		}
+	}
+	return standings
+}
+
+// sortedTeamNames returns the distinct names of teams, managed teams first,
+// then by name. With managedOnly, unmanaged teams are left out.
+func sortedTeamNames(teams []model.ProjectTeam, managedOnly bool) []string {
+	type entry struct {
+		name    string
+		managed bool
+	}
+	byName := make(map[string]bool)
+	for _, team := range teams {
+		if managedOnly && !team.IsManaged() {
+			continue
+		}
+		byName[team.Name] = byName[team.Name] || team.IsManaged()
+	}
+	entries := make([]entry, 0, len(byName))
+	for name, managed := range byName {
+		entries = append(entries, entry{name: name, managed: managed})
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].managed != entries[j].managed {
+			return entries[i].managed
+		}
+		return entries[i].name < entries[j].name
+	})
+	names := make([]string, 0, len(entries))
+	for _, e := range entries {
+		names = append(names, e.name)
+	}
+	return names
+}
+
+// teamNamesByMaintainer maps each member of a project's teams to the names of
+// the teams they are on (see sortedTeamNames for order and managedOnly).
+func teamNamesByMaintainer(teams []model.ProjectTeam, managedOnly bool) map[uint][]string {
+	byMaintainer := make(map[uint][]model.ProjectTeam)
+	for _, team := range teams {
+		for _, member := range team.Maintainers {
+			byMaintainer[member.ID] = append(byMaintainer[member.ID], team)
+		}
+	}
+	names := make(map[uint][]string, len(byMaintainer))
+	for id, memberTeams := range byMaintainer {
+		names[id] = sortedTeamNames(memberTeams, managedOnly)
+	}
+	return names
+}
+
+// teamNamesFor returns the maintainer's team names from teamNames, or an
+// empty (never nil) slice when there are none.
+func teamNamesFor(teamNames map[uint][]string, maintainerID uint) []string {
+	if names := teamNames[maintainerID]; len(names) > 0 {
+		return names
+	}
+	return []string{}
+}
+
+// summarizeProjectTeams renders a project's teams for the project detail
+// response, keeping the store's order.
+func summarizeProjectTeams(teams []model.ProjectTeam) []projectTeamSummary {
+	result := make([]projectTeamSummary, 0, len(teams))
+	for _, team := range teams {
+		memberIDs := make([]uint, 0, len(team.Maintainers))
+		for _, member := range team.Maintainers {
+			memberIDs = append(memberIDs, member.ID)
+		}
+		result = append(result, projectTeamSummary{
+			Name:      team.Name,
+			Managed:   team.IsManaged(),
+			Source:    string(team.Source),
+			MemberIDs: memberIDs,
+		})
+	}
+	return result
+}
+
+// projectAdoptedFromTeams reports whether the project has adopted .project,
+// which is exactly when it has a team read from it.
+func projectAdoptedFromTeams(teams []model.ProjectTeam) bool {
+	for _, team := range teams {
+		if team.Source == model.TeamSourceDotProject {
+			return true
+		}
+	}
+	return false
+}
+
+// writeProjectAdoptedConflict answers a legacy-team write on a project whose
+// maintainers are managed in its .project repo, pointing at that repo so the
+// change can be made there as a pull request.
+func writeProjectAdoptedConflict(w http.ResponseWriter, dotProjectURL string) {
+	w.Header().Set(headerContentType, contentTypeJSON)
+	w.WriteHeader(http.StatusConflict)
+	body := map[string]string{"error": db.ErrProjectAdopted.Error()}
+	if dotProjectURL != "" {
+		body["dotProjectUrl"] = dotProjectURL
+	}
+	if err := json.NewEncoder(w).Encode(body); err != nil {
+		log.Printf("web-bff: writeProjectAdoptedConflict encode error: %v", err)
+	}
+}
+
+// projectDotProjectURL returns the project's .project repo URL: its recorded
+// repo ref, or https://github.com/<org>/.project from its GitHub org.
+func (s *server) projectDotProjectURL(projectID uint) string {
+	project, err := s.store.GetProjectByID(projectID)
+	if err != nil || project == nil {
+		return ""
+	}
+	if ref := strings.TrimSpace(project.DotProjectRepoRef); ref != "" {
+		return ref
+	}
+	if org := strings.TrimSpace(project.GitHubOrg); org != "" {
+		return fmt.Sprintf("https://github.com/%s/%s", org, dotproject.DefaultRepoName)
+	}
+	return ""
 }

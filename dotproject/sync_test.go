@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"maintainerd/db"
 	"maintainerd/model"
 
 	"github.com/stretchr/testify/assert"
@@ -15,28 +16,38 @@ import (
 )
 
 type fakeSyncStore struct {
-	projects   []model.Project
-	persisted  map[uint]persistedSync
-	persistErr error
+	projects    []model.Project
+	persisted   map[uint]persistedSync
+	persistErr  error
+	maintainers map[string]model.Maintainer
 }
 
 type persistedSync struct {
 	patch model.Project
 	state *model.DotProjectSyncState
+	teams *[]db.TeamWithMemberIDs
+}
+
+func (f *fakeSyncStore) GetMaintainerMapByGitHubAccount() (map[string]model.Maintainer, error) {
+	result := make(map[string]model.Maintainer, len(f.maintainers))
+	for handle, maintainer := range f.maintainers {
+		result[handle] = maintainer
+	}
+	return result, nil
 }
 
 func (f *fakeSyncStore) ListProjects() ([]model.Project, error) {
 	return append([]model.Project{}, f.projects...), nil
 }
 
-func (f *fakeSyncStore) PersistDotProjectSync(projectID uint, patch model.Project, state *model.DotProjectSyncState) error {
+func (f *fakeSyncStore) PersistDotProjectSync(projectID uint, patch model.Project, state *model.DotProjectSyncState, teams *[]db.TeamWithMemberIDs) error {
 	if f.persistErr != nil {
 		return f.persistErr
 	}
 	if f.persisted == nil {
 		f.persisted = make(map[uint]persistedSync)
 	}
-	f.persisted[projectID] = persistedSync{patch: patch, state: state}
+	f.persisted[projectID] = persistedSync{patch: patch, state: state, teams: teams}
 	return nil
 }
 
@@ -590,4 +601,151 @@ func TestSyncAllTreatsRequestTimeoutAsProjectError(t *testing.T) {
 	assert.Equal(t, 0, summary.RemainingProjects)
 	assert.Equal(t, 1, summary.Errored)
 	assert.Equal(t, 2, summary.Synced)
+}
+
+type fakeMaintainerAutoAdder struct {
+	summary AutoAddSummary
+	err     error
+}
+
+func (f fakeMaintainerAutoAdder) ProcessProject(_ context.Context, _ model.Project, _ *DiscoveryResult) (AutoAddSummary, error) {
+	return f.summary, f.err
+}
+
+// teamsDiscoveryResult is a parsed maintainers file with a managed
+// "maintainers" team and a `managed: false` "emeritus" team.
+func teamsDiscoveryResult() *DiscoveryResult {
+	unmanaged := false
+	return &DiscoveryResult{
+		RepoExists:             true,
+		ProjectFile:            FileDiscovery{Exists: true},
+		MaintainersFile:        FileDiscovery{Exists: true, Body: "maintainers: []\n"},
+		MaintainersFilename:    "maintainers.yaml",
+		SchemaSupported:        true,
+		MaintainerCount:        uintPtr(2),
+		ProjectParseStatus:     ParseStatusParsed,
+		MaintainersParseStatus: ParseStatusParsed,
+		Teams: []ParsedTeam{
+			{Name: "maintainers", Members: []MaintainerEntry{
+				{Handle: "Alice-Example", Line: 4, TeamName: "maintainers"},
+				{Handle: "bob-example", Line: 5, TeamName: "maintainers"},
+			}},
+			{Name: "emeritus", Managed: &unmanaged, Members: []MaintainerEntry{
+				{Handle: "former-lead", Line: 9, TeamName: "emeritus"},
+				{Handle: "ghost-handle", Line: 10, TeamName: "emeritus"},
+			}},
+		},
+	}
+}
+
+func teamsSyncStore() *fakeSyncStore {
+	return &fakeSyncStore{
+		maintainers: map[string]model.Maintainer{
+			"alice-example": {Model: gorm.Model{ID: 11}, GitHubAccount: "Alice-Example"},
+			"bob-example":   {Model: gorm.Model{ID: 12}, GitHubAccount: "bob-example"},
+			"former-lead":   {Model: gorm.Model{ID: 13}, GitHubAccount: "former-lead"},
+		},
+	}
+}
+
+func TestSyncProjectPersistsTeamsWithManagedFlagsAndMemberIDs(t *testing.T) {
+	t.Parallel()
+
+	store := teamsSyncStore()
+	syncer := &Syncer{
+		Store:      store,
+		Discoverer: &fakeDiscoveryRunner{results: map[uint]*DiscoveryResult{5: teamsDiscoveryResult()}},
+		AutoAdder:  fakeMaintainerAutoAdder{},
+	}
+
+	status, err := syncer.SyncProject(context.Background(), model.Project{Model: gorm.Model{ID: 5}, Name: "Volcano", GitHubOrg: "volcano-sh"})
+	require.NoError(t, err)
+	assert.Equal(t, AdoptionStatusAdopted, status)
+
+	persisted, ok := store.persisted[5]
+	require.True(t, ok)
+	require.NotNil(t, persisted.teams, "a parsed file must reconcile the stored teams")
+	teams := *persisted.teams
+	require.Len(t, teams, 2)
+
+	assert.Equal(t, "maintainers", teams[0].Name)
+	assert.Nil(t, teams[0].Managed, "a team without a managed field stays nil (managed)")
+	assert.Equal(t, []uint{11, 12}, teams[0].MemberIDs, "handles are matched case-insensitively")
+
+	assert.Equal(t, "emeritus", teams[1].Name)
+	require.NotNil(t, teams[1].Managed)
+	assert.False(t, *teams[1].Managed)
+	assert.Equal(t, []uint{13}, teams[1].MemberIDs, "a handle with no maintainer row is skipped")
+
+	require.NotNil(t, persisted.state)
+	assert.Nil(t, persisted.state.ParseError)
+	require.NotNil(t, persisted.patch.DotProjectMaintainerCount)
+	assert.Equal(t, uint(2), *persisted.patch.DotProjectMaintainerCount)
+}
+
+func TestSyncProjectLeavesTeamsUntouchedForMalformedFile(t *testing.T) {
+	t.Parallel()
+
+	store := teamsSyncStore()
+	syncer := &Syncer{
+		Store: store,
+		Discoverer: &fakeDiscoveryRunner{results: map[uint]*DiscoveryResult{6: {
+			RepoExists:             true,
+			ProjectFile:            FileDiscovery{Exists: true},
+			MaintainersFile:        FileDiscovery{Exists: true, Body: "maintainers: [\n"},
+			MaintainersFilename:    "maintainers.yaml",
+			ProjectParseStatus:     ParseStatusParsed,
+			MaintainersParseStatus: ParseStatusInvalidYAML,
+			MaintainersParseError:  "yaml: line 1: did not find expected node content",
+		}}},
+		AutoAdder: fakeMaintainerAutoAdder{},
+	}
+
+	_, err := syncer.SyncProject(context.Background(), model.Project{Model: gorm.Model{ID: 6}, Name: "Broken", GitHubOrg: "broken-org"})
+	require.NoError(t, err)
+
+	persisted, ok := store.persisted[6]
+	require.True(t, ok, "the sync state is still persisted for a malformed file")
+	assert.Nil(t, persisted.teams, "a malformed file must leave the previously stored teams untouched")
+	require.NotNil(t, persisted.state)
+	require.NotNil(t, persisted.state.ParseError)
+	assert.Equal(t, "maintainers.yaml: yaml: line 1: did not find expected node content", *persisted.state.ParseError)
+}
+
+func TestSyncProjectLeavesTeamsUntouchedWhenEnrichmentFails(t *testing.T) {
+	t.Parallel()
+
+	store := teamsSyncStore()
+	syncer := &Syncer{
+		Store:      store,
+		Discoverer: &fakeDiscoveryRunner{results: map[uint]*DiscoveryResult{7: teamsDiscoveryResult()}},
+		Enricher:   fakeMaintainerEnricher{err: errors.New("LFX Platform returned 500")},
+		AutoAdder:  fakeMaintainerAutoAdder{},
+	}
+
+	_, err := syncer.SyncProject(context.Background(), model.Project{Model: gorm.Model{ID: 7}, Name: "Volcano", GitHubOrg: "volcano-sh"})
+	require.Error(t, err)
+
+	persisted, ok := store.persisted[7]
+	require.True(t, ok)
+	assert.Nil(t, persisted.teams, "a failed enrichment must not reconcile teams")
+}
+
+func TestSyncProjectLeavesTeamsUntouchedWhenAutoAddFails(t *testing.T) {
+	t.Parallel()
+
+	store := teamsSyncStore()
+	syncer := &Syncer{
+		Store:      store,
+		Discoverer: &fakeDiscoveryRunner{results: map[uint]*DiscoveryResult{8: teamsDiscoveryResult()}},
+		AutoAdder:  fakeMaintainerAutoAdder{err: errors.New("upsert maintainer failed")},
+	}
+
+	_, err := syncer.SyncProject(context.Background(), model.Project{Model: gorm.Model{ID: 8}, Name: "Volcano", GitHubOrg: "volcano-sh"})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "upsert maintainer failed")
+
+	persisted, ok := store.persisted[8]
+	require.True(t, ok)
+	assert.Nil(t, persisted.teams, "a failed auto-add must not reconcile teams")
 }

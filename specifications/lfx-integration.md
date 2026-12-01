@@ -16,10 +16,9 @@ This plan follows the direction in [cncf/maintainer-d#119](https://github.com/cn
 - `Email`
 - `GitHubAccount`
 - `GitHubEmail`
-- `MaintainerStatus`
 - `CompanyID`
 - `Location`, `Country`, `Timezone`
-- project associations through `MaintainerProject`
+- project associations through project team membership (`ProjectTeam` / `ProjectTeamMaintainer`); standing on a project is derived from it
 
 The current `Service`, `RemoteUser`, `RemoteTeam`, `RemoteTeamUser`, and `ServiceInvitation` models are operational integration models. They fit services where `maintainer-d` manages remote teams, invitations, and access state, such as FOSSA. LFX enrichment is different: LFX is mainly an identity and project/account metadata authority for this use case.
 
@@ -41,7 +40,7 @@ Add a canonical LFX identifier to `Maintainer` so reports can directly distingui
 LFXUserID string `gorm:"size:128;index"`
 ```
 
-Do not treat the presence of an LFX ID as a maintainer registration gate by itself. It is reporting and enrichment data; the authoritative membership source for project maintainer registration is inclusion in the "project-maintainers" team in the maintainers.yaml file in a .project repo. Note that the default auto-add policy additionally requires corroboration by cncf/foundation project-maintainers.csv membership (`--check-foundation-csv`, default `true`; an entry with no CSV match is skipped, not auto-added).
+Do not treat the presence of an LFX ID as a maintainer registration gate by itself. It is reporting and enrichment data; the authoritative membership source for project maintainer registration is membership of a managed team (any team not marked `managed: false`, per cncf/automation#602) in the maintainers.yaml file in a .project repo. Members of `managed: false` teams get no LFX lookup. Note that auto-add can additionally require corroboration by cncf/foundation project-maintainers.csv membership (`--check-foundation-csv`, default `false`; when enabled, an entry with no CSV match is skipped, not auto-added).
 
 Suggested new model:
 
@@ -99,7 +98,7 @@ and `SourceReviewState` fields, and the confidence itself is derived by `provena
 
 | Source | Review state | Confidence |
 |---|---|---|
-| `dot-project` (`project-maintainers` team membership) | approved | `exact` |
+| `dot-project` (managed team membership) | approved | `exact` |
 | `dot-project` | unreviewed / direct-push | `strong` |
 | `dot-project` | unknown (unresolvable) | `strong` (one tier below `exact`) |
 | `foundation-csv` | approved | `strong` |
@@ -205,7 +204,7 @@ Add enrichment after the existing discovery/cache step, not inside raw file disc
 
 Initial mode:
 
-- Parse cached `maintainers.yaml` for `project-maintainers` members.
+- Parse cached `maintainers.yaml` for members of managed teams (teams not marked `managed: false`).
 - Match each handle to an existing maintainer by `GitHubAccount`.
 - For unmatched handles, optionally create a maintainer record only when LFX or another source provides enough identity data.
 - Enrich matched maintainers by writing `MaintainerIdentityObservation` rows.

@@ -22,11 +22,14 @@ The upstream README is inconsistent about `MAINTAINERS.yaml` vs `maintainers.yam
 
 For dot-project roll call, diffing, and PR generation, `maintainer-d` should treat the maintainer roster as:
 
-- the `members` list from the team whose normalized `name` is exactly `project-maintainers`
+- the union of the `members` lists of every **managed** team, following .project's rule (cncf/automation#602): a team is managed unless it explicitly says `managed: false`, and a team with no `managed` field is managed
+- team names are informational only; no team name is required and no name decides whether a team is managed
 - GitHub handles compared case-insensitively
-- all other teams ignored for this purpose
+- members of `managed: false` teams (for example `emeritus` or `reviewers`) are recorded under their team but are not active maintainers
 
-If a `maintainers.yaml` file does not contain a `project-maintainers` team, that should be treated as a validation issue, persisted by the sync layer, and shown clearly in the UI.
+If a `maintainers.yaml` file has no managed team ("no managed team found"), or its managed teams have no members ("managed teams have no members"), that is a validation issue, persisted by the sync layer and shown clearly in the UI.
+
+Files written before #602 never say `managed`, so every team in them, including former-maintainer teams, counts as managed. maintainer-d reports those with `scripts/report-dot-project-team-drift.sql` rather than special-casing team names.
 
 ## Working Principles
 
@@ -606,12 +609,12 @@ Verification:
 - Make matched GitHub handles link to the maintainer route in maintainer-d.
 - Underline unmatched GitHub handles with a red wavy line.
 - Clicking an unmatched handle should open the existing `Add Maintainer to CNCF INTERNAL DB` flow, prefilled with the GitHub handle when possible.
-- Surface the absence of a `project-maintainers` team as a validation issue in the dot-project UI.
+- Surface a file with no managed team as a validation issue in the dot-project UI.
 
 Operational goals:
 
 - Move missing-maintainer feedback into the rendered file itself.
-- Keep the interaction clearly focused on the standardized `project-maintainers` team.
+- Keep the interaction focused on the file's managed teams.
 
 #### Implementation report
 
@@ -620,16 +623,16 @@ Commit D is complete.
 What changed:
 
 - Added maintainer-d awareness to the formatted dot-project maintainer-file viewer.
-- Matched `project-maintainers` members case-insensitively against active project maintainer records.
+- Matched managed-team members case-insensitively against active project maintainer records.
 - Rendered matched handles as links to their maintainer routes.
-- Rendered unmatched `project-maintainers` handles with a red wavy underline.
+- Rendered unmatched managed-team handles with a red wavy underline.
 - Wired unmatched handle clicks to the existing `Add Maintainer to CNCF INTERNAL DB` modal, prefilled with the GitHub handle and source line.
-- Added a validation message when the cached file does not contain a `project-maintainers` team.
+- Added a validation message when the cached file has no managed team.
 - Extended the web BDD fixture with an unmapped dot-project handle and covered the matched-link and add-modal paths.
 
 Operational details:
 
-- The inline awareness is intentionally limited to the standardized `project-maintainers` team.
+- The inline awareness is intentionally limited to the file's managed teams.
 - The file view remains read-only; DB-vs-file diffing and PR generation are still deferred to later commits.
 
 Verification:
@@ -641,7 +644,7 @@ Verification:
 
 ### Commit E: Add DB-vs-File Diff Summary and PR Preview
 
-- Compare active project maintainers in maintainer-d against the members of the `project-maintainers` team only.
+- Compare active project maintainers in maintainer-d against the members of the file's managed teams only.
 - Show active maintainers that exist in maintainer-d but are missing from `maintainers.yaml`.
 - Add a `Create Pull Request` action that patches the rendered file in the UI preview with the missing GitHub handles.
 - Render a suggested updated `maintainers.yaml` preview that respects the existing comments, formatting, and ordering as much as possible. Have the suggested update appear in a side-by-side presentation of the proposed changes. For lines that are to be added to by the PR give those line numbers a green backgroud on the proposed PR, for lines being deleted from the file, make the line numbers background red on the existing file. As much as possible make the side-by-side presentation intuitive for a human read to proposed PR improves the file.
@@ -653,7 +656,7 @@ Operational goals:
 
 Implementation report:
 
-- The formatted maintainer-file viewer now compares active maintainer-d project maintainers against the `project-maintainers` team parsed from cached `maintainers.yaml`.
+- The formatted maintainer-file viewer now compares active maintainer-d project maintainers against the managed teams parsed from cached `maintainers.yaml`.
 - When active maintainer-d maintainers are missing from the file, the UI shows a DB-vs-file summary and a side-by-side PR preview.
 - The preview inserts the missing GitHub handles into the existing `members:` list without rewriting the rest of the file, preserving comments, formatting, and surrounding line order.
 - The proposed patch is rendered side-by-side with line numbers; added proposed lines are highlighted green and the existing side leaves aligned blank rows for readability.
@@ -665,7 +668,7 @@ Layout follow-up:
 - Render the maintainer file before discovery and tracked-file implementation details.
 - Remove the prototype-oriented `Persisted dot-project roll call` callout from the end-user route.
 - Hide cache metadata such as ETag and body hash from the primary page layout.
-- Show the proposed PR diff by default whenever maintainer-d has active maintainers missing from the `project-maintainers` team.
+- Show the proposed PR diff by default whenever maintainer-d has active maintainers missing from the file's managed teams.
 - Keep GitHub PR creation out of this layout step; the button must not claim to create a PR until Commit F wires the backend write path.
 
 ### Commit F: Submit Pull Request Workflow

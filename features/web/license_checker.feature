@@ -39,6 +39,12 @@ Feature: License checker project section
       - Project maintainers are granted the "Team Admin" role by default; "FOSSA user" and "Team Admin" are equivalent for display.
     - The UI reports invitation status per maintainer (pending, accepted, expired, error) along with the last checked time and last error when present.
     - If a FOSSA user exists but is not in maintainerd, they are still shown in the team list.
+    - Every FOSSA table shows each maintainer's project teams in a PROJECT TEAM column.
+    - Only maintainers on a managed project team are eligible for invites; a maintainer only on unmanaged teams
+      is listed as not eligible with the reason "Not on a managed team".
+    - The eligible maintainers can be filtered by managed project team; a maintainer on several managed teams
+      appears under each of them.
+    - "Select all visible" ticks only the rows the filter shows, and invites go only to ticked rows that are visible.
 
   Scenario: Show existing FOSSA team members when a project has selected FOSSA
     Given the project has selected FOSSA
@@ -125,6 +131,61 @@ Feature: License checker project section
     And I clear the maintainer selection
     Then the invite action is disabled when 0 is 0
 
+  Scenario: The CNCF FOSSA TEAM table shows each member's project teams
+    Given the project's FOSSA team has members recorded
+    When I open the SERVICES / LICENSE CHECKER section
+    Then the CNCF FOSSA TEAM table has a "PROJECT TEAM" column
+
+  Scenario: The project team filter offers only managed teams with eligible maintainers
+    Given the project's maintainers are on managed and unmanaged project teams
+    When I open the SERVICES / LICENSE CHECKER section
+    Then the "Project team" filter offers
+      | All teams    |
+      | maintainers  |
+      | release-team |
+
+  Scenario: The eligible table shows every managed team a maintainer is on
+    Given the project's maintainers are on managed and unmanaged project teams
+    When I open the SERVICES / LICENSE CHECKER section
+    Then the eligible maintainer "Alex Example" has project team "maintainers, release-team"
+
+  Scenario: Staff can filter the eligible maintainers by project team
+    Given the project's maintainers are on managed and unmanaged project teams
+    When I open the SERVICES / LICENSE CHECKER section
+    And I filter the eligible maintainers by project team "release-team"
+    Then the eligible maintainers shown are
+      | Alex Example      |
+      | Diego Placeholder |
+    When I filter the eligible maintainers by project team "maintainers"
+    Then the eligible maintainers shown include "Alex Example"
+    And the eligible maintainers shown do not include "Diego Placeholder"
+    When I filter the eligible maintainers by project team "All teams"
+    Then the eligible maintainers shown are
+      | Alex Example      |
+      | Antonio Example   |
+      | Diego Placeholder |
+      | Renee Sample      |
+
+  Scenario: Select all visible ticks only the maintainers the filter shows
+    Given the project's maintainers are on managed and unmanaged project teams
+    When I open the SERVICES / LICENSE CHECKER section
+    And I filter the eligible maintainers by project team "release-team"
+    And I select all visible eligible maintainers
+    Then the ticked eligible maintainers are
+      | Alex Example      |
+      | Diego Placeholder |
+    And the invite action shows Send CNCF FOSSA Invites to 2 Selected Maintainers
+    When I filter the eligible maintainers by project team "All teams"
+    Then the ticked eligible maintainers are
+      | Alex Example      |
+      | Diego Placeholder |
+
+  Scenario: A maintainer only on unmanaged teams is not eligible for FOSSA invites
+    Given the project's maintainers are on managed and unmanaged project teams
+    When I open the SERVICES / LICENSE CHECKER section
+    Then the NOT ELIGIBLE FOR INVITES table lists "Quinn Former" on project team "emeritus" with reason "Not on a managed team"
+    And the eligible maintainers shown do not include "Quinn Former"
+
   Scenario: Staff can select maintainers and send FOSSA invites
     Given the project has selected FOSSA
     And a FOSSA team is assigned to the project
@@ -134,7 +195,23 @@ Feature: License checker project section
     When I send invites
     Then invitations are sent to the selected maintainers
     And the PENDING INVITATIONS table is shown with headings
-      | Maintainer Email | Team | Status | Invite sent on | Estimated time of expiry | Last Checked | Error |
+      | Maintainer Email | FOSSA TEAM | PROJECT TEAM | Status | Invite sent on | Estimated time of expiry | Last Checked | Error |
+
+  # Runs after the scenario above, which invites the first eligible maintainer
+  # (Alex Example): it does not depend on Alex being eligible or not.
+  # Diego Placeholder must stay uninvited: maintainer_profile.feature's @microcks
+  # invite scenario sends Diego an invite from the maintainer page.
+  Scenario: Invites go only to the maintainers ticked under the current filter
+    Given the project's maintainers are on managed and unmanaged project teams
+    When I open the SERVICES / LICENSE CHECKER section
+    And I filter the eligible maintainers by project team "release-team"
+    And I tick the eligible maintainer "Diego Placeholder"
+    And I filter the eligible maintainers by project team "maintainers"
+    And I tick the eligible maintainer "Antonio Example"
+    Then the invite action shows Send CNCF FOSSA Invites to 1 Selected Maintainers
+    When I send invites
+    Then the PENDING INVITATIONS table lists an invitation for "Antonio Example"
+    And the PENDING INVITATIONS table does not list an invitation for "Diego Placeholder"
 
   Scenario: Pending invitations are reconciled by the poller
     Given invitations are recorded as pending

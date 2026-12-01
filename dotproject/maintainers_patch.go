@@ -16,12 +16,11 @@ type MaintainerPatch struct {
 
 var (
 	// teamNameLineRE matches a `- name: <anything>` list item under a
-	// `teams:` sequence. It used to require the literal name
-	// "project-maintainers" - upstream (cncf/automation#602) dropped that
-	// requirement, so every team is now a candidate. This write path still
-	// has to pick one team to patch into, so it targets whichever team
-	// comes first in the file, regardless of name.
+	// `teams:` sequence. The team's name is informational (cncf/automation
+	// #602); this write path patches into the first team that is managed,
+	// i.e. the first whose block does not say `managed: false`.
 	teamNameLineRE = regexp.MustCompile(`(?i)^\s*(?:-\s*)?name:\s*\S.*$`)
+	managedFalseRE = regexp.MustCompile(`(?i)^\s*(?:-\s*)?managed:\s*["']?false["']?\s*(?:#.*)?$`)
 	membersLineRE  = regexp.MustCompile(`(?i)^\s*members:\s*(?:#.*)?$`)
 	sequenceItemRE = regexp.MustCompile(`^\s*-\s*(\S+)\s*(?:#.*)?$`)
 	todoCommentRE  = regexp.MustCompile(`(?i)^\s*#\s*TODO\b.*$`)
@@ -164,11 +163,55 @@ func splitPatchLines(source string) []string {
 
 func findMaintainerTeam(lines []string) int {
 	for index, line := range lines {
-		if teamNameLineRE.MatchString(line) {
+		if teamNameLineRE.MatchString(line) && !teamBlockIsUnmanaged(lines, index) {
 			return index
 		}
 	}
 	return -1
+}
+
+// teamBlockIsUnmanaged reports whether the team whose `name:` line is at
+// nameIndex declares `managed: false` among its own keys. The team's block
+// starts at its `- ` list item (the name line itself, or the nearest line
+// above it that opens the item when `name:` is not the first key) and ends
+// at the first non-blank, non-comment line indented no deeper than that item.
+func teamBlockIsUnmanaged(lines []string, nameIndex int) bool {
+	itemIndex := nameIndex
+	if !strings.HasPrefix(strings.TrimSpace(lines[nameIndex]), "-") {
+		keyIndent := leadingWhitespaceLength(lines[nameIndex])
+		for index := nameIndex - 1; index >= 0; index-- {
+			trimmed := strings.TrimSpace(lines[index])
+			if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+				continue
+			}
+			if strings.HasPrefix(trimmed, "-") && leadingWhitespaceLength(lines[index]) < keyIndent {
+				itemIndex = index
+				break
+			}
+			if leadingWhitespaceLength(lines[index]) < keyIndent {
+				break
+			}
+		}
+	}
+	itemIndent := leadingWhitespaceLength(lines[itemIndex])
+	keyIndent := itemIndent + 2
+	for index := itemIndex; index < len(lines); index++ {
+		line := lines[index]
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		if index > itemIndex && leadingWhitespaceLength(line) <= itemIndent {
+			return false
+		}
+		if managedFalseRE.MatchString(line) {
+			indent := leadingWhitespaceLength(line)
+			if index == itemIndex || indent == keyIndent || (indent > itemIndent && indent <= keyIndent) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func leadingWhitespaceLength(line string) int {

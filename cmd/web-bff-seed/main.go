@@ -8,10 +8,12 @@ import (
 	"time"
 
 	"maintainerd/db"
+	"maintainerd/dotproject"
 	"maintainerd/geo"
 	"maintainerd/model"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 	"gorm.io/gorm/logger"
 )
 
@@ -39,6 +41,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("seed: failed to open db: %v", err)
 	}
+	store := db.NewSQLStore(dbConn)
 
 	if err := dbConn.AutoMigrate(
 		&model.AuditLog{},
@@ -49,7 +52,8 @@ func main() {
 		&model.StaffMember{},
 		&model.FoundationOfficer{},
 		&model.Collaborator{},
-		&model.MaintainerProject{},
+		&model.ProjectTeam{},
+		&model.ProjectTeamMaintainer{},
 		&model.MaintainerRefCache{},
 		&model.DotProjectSyncState{},
 		&model.Service{},
@@ -139,6 +143,17 @@ func main() {
 			CompanyID:     &company.ID,
 			RegisteredAt:  timePtr(time.Now()),
 		}),
+		// Quinn Former is only on Project Fossa Partial's unmanaged emeritus
+		// team, so the FOSSA section lists them as not eligible for invites
+		// for that reason alone.
+		withLocation("Dublin, Ireland", model.Maintainer{
+			Name:          "Quinn Former",
+			Email:         "quinn.former@example.dev",
+			GitHubAccount: "quinn-former",
+			GitHubEmail:   "quinn@example.dev",
+			CompanyID:     &company.ID,
+			RegisteredAt:  timePtr(time.Now()),
+		}),
 	}
 
 	for i := range maintainers {
@@ -168,11 +183,37 @@ func main() {
 		{Name: "Project Beacon", Maturity: model.Incubating, DotProjectAdoptionStatus: "not_found"},
 		{Name: "Project Comet", Maturity: model.Sandbox},
 		{Name: "Project Fossa Full", Maturity: model.Sandbox},
-		{Name: "Project Fossa Partial", Maturity: model.Sandbox},
+		// Project Fossa Partial is adopted so the FOSSA section has project
+		// teams to show and filter by; the other FOSSA projects stay on
+		// legacy teams so both paths are covered.
+		{
+			Name:                     "Project Fossa Partial",
+			Maturity:                 model.Sandbox,
+			GitHubOrg:                "project-fossa-partial",
+			DotProjectRepoRef:        "https://github.com/project-fossa-partial/.project",
+			DotProjectMaintainerRef:  "https://github.com/project-fossa-partial/.project/blob/main/MAINTAINERS.yaml",
+			DotProjectSchemaVersion:  "1.0.0",
+			DotProjectLastSyncedAt:   atlasSyncedAt,
+			DotProjectAdoptionStatus: "adopted",
+		},
 		{Name: "Project Fossa Invites", Maturity: model.Sandbox},
 		{Name: "Project Fossa Missing Email", Maturity: model.Sandbox},
 		{Name: "Project Snyk", Maturity: model.Sandbox},
 		{Name: "Project No License", Maturity: model.Sandbox},
+		// Project Ember has a cached .project maintainers file but no
+		// dot-project teams yet (as when a sync stops on an auto-add error
+		// before it persists teams), so it is still unadopted: its roster is
+		// its legacy team, its file can be diffed against that roster, and
+		// the file's unknown handles can still be added as maintainers.
+		{
+			Name:                     "Project Ember",
+			Maturity:                 model.Sandbox,
+			GitHubOrg:                "project-ember",
+			DotProjectRepoRef:        "https://github.com/project-ember/.project",
+			DotProjectMaintainerRef:  "https://github.com/project-ember/.project/blob/main/MAINTAINERS.yaml",
+			DotProjectSchemaVersion:  "1.0.0",
+			DotProjectAdoptionStatus: "partial",
+		},
 	}
 
 	for i := range projects {
@@ -181,32 +222,31 @@ func main() {
 		}
 	}
 
-	if err := dbConn.Model(&projects[0]).Association("Maintainers").Replace(
-		&maintainers[0],
-		&maintainers[1],
-		&maintainers[2],
-	); err != nil {
-		log.Fatalf("seed: association failed: %v", err)
-	}
-	if err := dbConn.Model(&projects[1]).Association("Maintainers").Replace(
-		&maintainers[0],
-		&maintainers[3],
-	); err != nil {
-		log.Fatalf("seed: association failed: %v", err)
-	}
-	if err := dbConn.Model(&projects[2]).Association("Maintainers").Replace(
-		&maintainers[0],
-		&maintainers[4],
-		&maintainers[5],
-	); err != nil {
-		log.Fatalf("seed: association failed: %v", err)
-	}
+	// Project Atlas (projects[0]) is adopted: its teams come from its
+	// .project maintainers file below, not from a legacy team.
+	seedLegacyTeam(store, projects[1].ID, &maintainers[0], &maintainers[3])
+	seedLegacyTeam(store, projects[2].ID, &maintainers[0], &maintainers[4], &maintainers[5])
 	// Antonio Example is Active on Project Atlas but Emeritus on Project Comet,
-	// giving the maintainer detail page a mixed-status example to render.
-	if err := dbConn.Model(&model.MaintainerProject{}).
-		Where("maintainer_id = ? AND project_id = ?", maintainers[0].ID, projects[2].ID).
-		Update("status", model.EmeritusMaintainer).Error; err != nil {
-		log.Fatalf("seed: maintainer project status update failed: %v", err)
+	// giving the maintainer detail page a mixed-standing example to render: he
+	// leaves Comet's managed legacy team and joins an unmanaged one.
+	if err := store.RemoveLegacyTeamMember(projects[2].ID, maintainers[0].ID); err != nil {
+		log.Fatalf("seed: legacy team removal failed: %v", err)
+	}
+	managed := false
+	cometEmeritus := model.ProjectTeam{
+		ProjectID: projects[2].ID,
+		Name:      "maintainer-d emeritus",
+		Source:    model.TeamSourceMaintainerD,
+		Managed:   &managed,
+	}
+	if err := dbConn.Omit(clause.Associations).
+		Where(model.ProjectTeam{ProjectID: cometEmeritus.ProjectID, Name: cometEmeritus.Name, Source: cometEmeritus.Source}).
+		FirstOrCreate(&cometEmeritus).Error; err != nil {
+		log.Fatalf("seed: emeritus team insert failed: %v", err)
+	}
+	if err := dbConn.Omit(clause.Associations).Clauses(clause.OnConflict{DoNothing: true}).
+		Create(&model.ProjectTeamMaintainer{ProjectTeamID: cometEmeritus.ID, MaintainerID: maintainers[0].ID}).Error; err != nil {
+		log.Fatalf("seed: emeritus team membership failed: %v", err)
 	}
 
 	fossa := model.Service{Name: "FOSSA", Description: "License compliance"}
@@ -223,55 +263,26 @@ func main() {
 		projectMap[projects[i].Name] = &projects[i]
 	}
 	atlasSyncState := model.DotProjectSyncState{
-		ProjectID:               projectMap["Project Atlas"].ID,
-		RepoExists:              true,
-		ProjectFileExists:       true,
-		MaintainersFileExists:   true,
-		SecurityFileExists:      true,
-		ContributingFileExists:  false,
-		GovernanceFileExists:    false,
-		DefaultBranch:           "main",
-		MaintainersFilename:     "MAINTAINERS.yaml",
-		SchemaVersion:           "1.0.0",
-		ImporterVersion:         "seed",
-		LastCheckedAt:           atlasSyncedAt,
-		ProjectFileETag:         "seed-project",
-		MaintainersFileETag:     "seed-maintainers",
-		SecurityFileETag:        "seed-security",
-		ContributingFileETag:    "seed-contributing",
-		GovernanceFileETag:      "seed-governance",
-		ProjectFileBodyHash:     "seed-project-hash",
-		MaintainersFileBodyHash: "seed-maintainers-hash",
-		// Projects now organize maintainers.yaml teams however they see fit
-		// (cncf/automation#602), so the fixture mixes the legacy
-		// "project-maintainers" name with upstream's "maintainers" scaffold
-		// name and other team names, including emeritus/community teams. Until
-		// maintainer-d#172 models upstream's `managed` flag, every team here is
-		// treated as a maintainer team.
-		MaintainersFileBody: strPtr(`# Project Atlas dot-project maintainers
-maintainers:
-  - teams:
-      - name: project-maintainers
-        members:
-          - antonio-example
-          - unmapped-dotproject
-      - name: maintainers
-        members:
-          - renee-sample
-      - name: release-team
-        members:
-          - atlas-release-lead
-  - teams:
-      - name: emeritus
-        members:
-          - atlas-emeritus
-      - name: emeritus-maintainers
-        members:
-          - atlas-emeritus-maintainer
-      - name: community
-        members:
-          - atlas-community-member
-`),
+		ProjectID:                projectMap["Project Atlas"].ID,
+		RepoExists:               true,
+		ProjectFileExists:        true,
+		MaintainersFileExists:    true,
+		SecurityFileExists:       true,
+		ContributingFileExists:   false,
+		GovernanceFileExists:     false,
+		DefaultBranch:            "main",
+		MaintainersFilename:      "MAINTAINERS.yaml",
+		SchemaVersion:            "1.0.0",
+		ImporterVersion:          "seed",
+		LastCheckedAt:            atlasSyncedAt,
+		ProjectFileETag:          "seed-project",
+		MaintainersFileETag:      "seed-maintainers",
+		SecurityFileETag:         "seed-security",
+		ContributingFileETag:     "seed-contributing",
+		GovernanceFileETag:       "seed-governance",
+		ProjectFileBodyHash:      "seed-project-hash",
+		MaintainersFileBodyHash:  "seed-maintainers-hash",
+		MaintainersFileBody:      strPtr(atlasMaintainersFile),
 		SecurityFileBodyHash:     "seed-security-hash",
 		ContributingFileBodyHash: "seed-contributing-hash",
 		GovernanceFileBodyHash:   "seed-governance-hash",
@@ -279,41 +290,50 @@ maintainers:
 	if err := dbConn.Where(model.DotProjectSyncState{ProjectID: atlasSyncState.ProjectID}).Assign(atlasSyncState).FirstOrCreate(&atlasSyncState).Error; err != nil {
 		log.Fatalf("seed: dot-project sync state insert failed: %v", err)
 	}
-	if err := dbConn.Model(projectMap["Project Fossa Full"]).Association("Maintainers").Replace(
-		&maintainers[0],
-		&maintainers[1],
-	); err != nil {
-		log.Fatalf("seed: association failed: %v", err)
+	seedDotProjectTeams(store, projectMap["Project Atlas"].ID, atlasMaintainersFile, maintainers)
+
+	// Project Ember's file omits Alex Example, who is active on its legacy
+	// team, so the dot-project roll call shows a DB-vs-file diff and a PR
+	// preview; unmapped-ember has no maintainer row and can be added.
+	emberSyncState := model.DotProjectSyncState{
+		ProjectID:               projectMap["Project Ember"].ID,
+		RepoExists:              true,
+		MaintainersFileExists:   true,
+		DefaultBranch:           "main",
+		MaintainersFilename:     "MAINTAINERS.yaml",
+		SchemaVersion:           "1.0.0",
+		ImporterVersion:         "seed",
+		LastCheckedAt:           atlasSyncedAt,
+		MaintainersFileETag:     "seed-ember-maintainers",
+		MaintainersFileBodyHash: "seed-ember-maintainers-hash",
+		MaintainersFileBody:     strPtr(emberMaintainersFile),
 	}
-	if err := dbConn.Model(projectMap["Project Fossa Partial"]).Association("Maintainers").Replace(
-		&maintainers[0],
-		&maintainers[1],
-		&maintainers[2],
-		&maintainers[3],
-	); err != nil {
-		log.Fatalf("seed: association failed: %v", err)
+	if err := dbConn.Where(model.DotProjectSyncState{ProjectID: emberSyncState.ProjectID}).Assign(emberSyncState).FirstOrCreate(&emberSyncState).Error; err != nil {
+		log.Fatalf("seed: dot-project sync state insert failed: %v", err)
 	}
-	if err := dbConn.Model(projectMap["Project Fossa Invites"]).Association("Maintainers").Replace(
-		&maintainers[4],
-		&maintainers[5],
-	); err != nil {
-		log.Fatalf("seed: association failed: %v", err)
+	seedLegacyTeam(store, projectMap["Project Ember"].ID, &maintainers[1], &maintainers[2])
+	seedLegacyTeam(store, projectMap["Project Fossa Full"].ID, &maintainers[0], &maintainers[1])
+	fossaPartialSyncState := model.DotProjectSyncState{
+		ProjectID:               projectMap["Project Fossa Partial"].ID,
+		RepoExists:              true,
+		MaintainersFileExists:   true,
+		DefaultBranch:           "main",
+		MaintainersFilename:     "MAINTAINERS.yaml",
+		SchemaVersion:           "1.0.0",
+		ImporterVersion:         "seed",
+		LastCheckedAt:           atlasSyncedAt,
+		MaintainersFileETag:     "seed-fossa-partial-maintainers",
+		MaintainersFileBodyHash: "seed-fossa-partial-maintainers-hash",
+		MaintainersFileBody:     strPtr(fossaPartialMaintainersFile),
 	}
-	if err := dbConn.Model(projectMap["Project Fossa Missing Email"]).Association("Maintainers").Replace(
-		&maintainers[6],
-	); err != nil {
-		log.Fatalf("seed: association failed: %v", err)
+	if err := dbConn.Where(model.DotProjectSyncState{ProjectID: fossaPartialSyncState.ProjectID}).Assign(fossaPartialSyncState).FirstOrCreate(&fossaPartialSyncState).Error; err != nil {
+		log.Fatalf("seed: dot-project sync state insert failed: %v", err)
 	}
-	if err := dbConn.Model(projectMap["Project Snyk"]).Association("Maintainers").Replace(
-		&maintainers[0],
-	); err != nil {
-		log.Fatalf("seed: association failed: %v", err)
-	}
-	if err := dbConn.Model(projectMap["Project No License"]).Association("Maintainers").Replace(
-		&maintainers[1],
-	); err != nil {
-		log.Fatalf("seed: association failed: %v", err)
-	}
+	seedDotProjectTeams(store, projectMap["Project Fossa Partial"].ID, fossaPartialMaintainersFile, maintainers)
+	seedLegacyTeam(store, projectMap["Project Fossa Invites"].ID, &maintainers[4], &maintainers[5])
+	seedLegacyTeam(store, projectMap["Project Fossa Missing Email"].ID, &maintainers[6])
+	seedLegacyTeam(store, projectMap["Project Snyk"].ID, &maintainers[0])
+	seedLegacyTeam(store, projectMap["Project No License"].ID, &maintainers[1])
 
 	if err := dbConn.Model(projectMap["Project Fossa Full"]).Association("Services").Append(&fossa); err != nil {
 		log.Fatalf("seed: service association failed: %v", err)
@@ -430,6 +450,74 @@ maintainers:
 	}
 }
 
+// atlasMaintainersFile is Project Atlas's cached .project maintainers file.
+// Projects name their teams however they see fit (cncf/automation#602), so it
+// mixes the legacy "project-maintainers" name with upstream's "maintainers"
+// scaffold name and others. A team is managed unless it says
+// `managed: false`: the emeritus, emeritus-maintainers and community teams
+// opt out, so their members (Alex Example on emeritus) are emeritus on Atlas.
+const atlasMaintainersFile = `# Project Atlas dot-project maintainers
+maintainers:
+  - teams:
+      - name: project-maintainers
+        members:
+          - antonio-example
+          - unmapped-dotproject
+      - name: maintainers
+        members:
+          - renee-sample
+      - name: release-team
+        members:
+          - atlas-release-lead
+  - teams:
+      - name: emeritus
+        managed: false
+        members:
+          - atlas-emeritus
+          - alex-example
+      - name: emeritus-maintainers
+        managed: false
+        members:
+          - atlas-emeritus-maintainer
+      - name: community
+        managed: false
+        members:
+          - atlas-community-member
+`
+
+// emberMaintainersFile is Project Ember's cached .project maintainers file.
+const emberMaintainersFile = `# Project Ember dot-project maintainers
+maintainers:
+  - teams:
+      - name: maintainers
+        members:
+          - renee-sample
+          - unmapped-ember
+`
+
+// fossaPartialMaintainersFile is Project Fossa Partial's cached .project
+// maintainers file. Alex Example is on both managed teams, so the FOSSA invite
+// filter shows them under either; Quinn Former is only on the unmanaged
+// emeritus team, so they are not eligible for FOSSA invites.
+const fossaPartialMaintainersFile = `# Project Fossa Partial dot-project maintainers
+maintainers:
+  - teams:
+      - name: maintainers
+        members:
+          - antonio-example
+          - renee-sample
+          - alex-example
+      - name: release-team
+        members:
+          - alex-example
+          - diego-placeholder
+  - teams:
+      - name: emeritus
+        managed: false
+        members:
+          - quinn-former
+`
+
 func timePtr(t time.Time) *time.Time {
 	return &t
 }
@@ -448,4 +536,41 @@ func withLocation(rawLocation string, m model.Maintainer) model.Maintainer {
 		m.Timezone = strPtr(tz)
 	}
 	return m
+}
+
+// seedLegacyTeam puts each maintainer on the project's managed legacy team.
+func seedLegacyTeam(store *db.SQLStore, projectID uint, maintainers ...*model.Maintainer) {
+	for _, m := range maintainers {
+		if err := store.AddLegacyTeamMember(projectID, m.ID); err != nil {
+			log.Fatalf("seed: legacy team membership failed: %v", err)
+		}
+	}
+}
+
+// seedDotProjectTeams adopts the project: it gives the project the teams of
+// its maintainers file, mapping member handles to seeded maintainers
+// (case-insensitively) and skipping handles with no maintainer, as the
+// dot-project sync does. This drops the project's maintainer-d teams.
+func seedDotProjectTeams(store *db.SQLStore, projectID uint, body string, maintainers []model.Maintainer) {
+	parsed, status, msg := dotproject.ParseMaintainerTeams(body)
+	if status != dotproject.ParseStatusParsed {
+		log.Fatalf("seed: parse maintainers file for project %d: %s: %s", projectID, status, msg)
+	}
+	byHandle := make(map[string]uint, len(maintainers))
+	for _, m := range maintainers {
+		byHandle[dotproject.NormalizeGitHubHandle(m.GitHubAccount)] = m.ID
+	}
+	teams := make([]db.TeamWithMemberIDs, 0, len(parsed))
+	for _, team := range parsed {
+		entry := db.TeamWithMemberIDs{Name: team.Name, Managed: team.Managed}
+		for _, member := range team.Members {
+			if id, ok := byHandle[dotproject.NormalizeGitHubHandle(member.Handle)]; ok {
+				entry.MemberIDs = append(entry.MemberIDs, id)
+			}
+		}
+		teams = append(teams, entry)
+	}
+	if err := store.ReplaceDotProjectTeams(nil, projectID, teams); err != nil {
+		log.Fatalf("seed: dot-project teams failed: %v", err)
+	}
 }

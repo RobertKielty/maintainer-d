@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -133,7 +134,17 @@ func (a *AutoMaintainerAdder) ProcessProject(ctx context.Context, project model.
 		return summary, fmt.Errorf("foundation csv gate is enabled but foundation csv was not loaded")
 	}
 
-	entries, status, parseErr := ParseProjectMaintainerEntries(result.MaintainersFile.Body)
+	// Members of every team, managed or not, are processed once each. A
+	// handle is attributed to the first managed team (in file order) that
+	// lists it, else to the first team that does. Members of managed teams
+	// (a missing `managed` field means managed) go through the foundation-CSV
+	// gate and LFX resolution; people only on `managed: false` teams skip
+	// both, since .project provisions nothing to them and they only need a
+	// maintainer row to appear under their team.
+	teams, status, parseErr := result.Teams, ParseStatusParsed, ""
+	if teams == nil {
+		teams, status, parseErr = ParseMaintainerTeams(result.MaintainersFile.Body)
+	}
 	if status != ParseStatusParsed {
 		summary.SkippedInvalidMaintainers++
 		if a.Logger != nil {
@@ -148,10 +159,18 @@ func (a *AutoMaintainerAdder) ProcessProject(ctx context.Context, project model.
 		}
 		return summary, nil
 	}
+	entries := managedEntries(teams)
 	lineByHandle := make(map[string]int, len(entries))
 	teamByHandle := make(map[string]string, len(entries))
+	managedHandle := make(map[string]bool, len(entries))
 	handles := make([]string, 0, len(entries))
 	for _, entry := range entries {
+		lineByHandle[entry.Handle] = entry.Line
+		teamByHandle[entry.Handle] = entry.TeamName
+		managedHandle[entry.Handle] = true
+		handles = append(handles, entry.Handle)
+	}
+	for _, entry := range unmanagedOnlyEntries(teams, managedHandle) {
 		lineByHandle[entry.Handle] = entry.Line
 		teamByHandle[entry.Handle] = entry.TeamName
 		handles = append(handles, entry.Handle)
@@ -207,6 +226,12 @@ func (a *AutoMaintainerAdder) ProcessProject(ctx context.Context, project model.
 			Project: strings.TrimSpace(project.Name),
 			GitHub:  handle,
 		}
+		if !managedHandle[normalized] {
+			if err := a.processUnmanagedMember(ctx, project, result, record, normalized, existing, hasExisting, linked, now, teamByHandle[normalized], &summary); err != nil {
+				return summary, err
+			}
+			continue
+		}
 		if a.CheckFoundationCSV {
 			var ok bool
 			record, ok = a.Foundation.Lookup(project.Name, normalized)
@@ -254,15 +279,16 @@ func (a *AutoMaintainerAdder) ProcessProject(ctx context.Context, project model.
 				summary.WouldLink = append(summary.WouldLink, entry)
 				continue
 			}
-			maintainer, _, didLink, err := a.Store.UpsertMaintainerWithIdentity(project.ID, existing.Name, existing.Email, existing.GitHubAccount, companyName(existing.Company.Name, record.Company), existing.LFXUserID)
+			maintainer, _, _, err := a.Store.UpsertMaintainerWithIdentity(project.ID, existing.Name, existing.Email, existing.GitHubAccount, companyName(existing.Company.Name, record.Company), existing.LFXUserID)
 			if err != nil {
 				return summary, err
 			}
-			if didLink {
-				summary.LinkedMaintainers++
-				if err := a.logAutoAdd(project, maintainer, record, result, nil, now, "linked", teamByHandle[normalized]); err != nil {
-					summary.AuditFailures++
-				}
+			// The upsert no longer attaches anyone to the project: the
+			// team reconciliation that follows auto-add does. An existing
+			// maintainer who was not yet on the project is "linked" by it.
+			summary.LinkedMaintainers++
+			if err := a.logAutoAdd(project, maintainer, record, result, nil, now, "linked", teamByHandle[normalized]); err != nil {
+				summary.AuditFailures++
 			}
 			continue
 		}
@@ -300,13 +326,13 @@ func (a *AutoMaintainerAdder) ProcessProject(ctx context.Context, project model.
 			lfxUserID = strings.TrimSpace(identity.UserID)
 		}
 		name := a.resolveMaintainerName(ctx, normalized, record.Name)
-		maintainer, created, didLink, err := a.Store.UpsertMaintainerWithIdentity(project.ID, name, email, displayGitHub(record, normalized), record.Company, lfxUserID)
+		maintainer, created, _, err := a.Store.UpsertMaintainerWithIdentity(project.ID, name, email, displayGitHub(record, normalized), record.Company, lfxUserID)
 		if err != nil {
 			return summary, err
 		}
 		if created {
 			summary.CreatedMaintainers++
-		} else if didLink {
+		} else {
 			summary.LinkedMaintainers++
 		}
 		if maintainer != nil {
@@ -317,13 +343,89 @@ func (a *AutoMaintainerAdder) ProcessProject(ctx context.Context, project model.
 				summary.AuditFailures++
 			}
 		}
-		if created || didLink {
-			if err := a.logAutoAdd(project, maintainer, record, result, &identity, now, actionFor(created), teamByHandle[normalized]); err != nil {
-				summary.AuditFailures++
-			}
+		if err := a.logAutoAdd(project, maintainer, record, result, &identity, now, actionFor(created), teamByHandle[normalized]); err != nil {
+			summary.AuditFailures++
 		}
 	}
 	return summary, nil
+}
+
+// unmanagedOnlyEntries returns one entry per member of an unmanaged team who
+// is on no managed team (managedHandles), attributed to the first unmanaged
+// team in file order that lists them, sorted by handle.
+func unmanagedOnlyEntries(teams []ParsedTeam, managedHandles map[string]bool) []MaintainerEntry {
+	seen := make(map[string]MaintainerEntry)
+	for _, team := range teams {
+		if team.IsManaged() {
+			continue
+		}
+		for _, member := range team.Members {
+			if managedHandles[member.Handle] {
+				continue
+			}
+			if _, exists := seen[member.Handle]; exists {
+				continue
+			}
+			seen[member.Handle] = member
+		}
+	}
+	result := make([]MaintainerEntry, 0, len(seen))
+	for _, entry := range seen {
+		result = append(result, entry)
+	}
+	sort.Slice(result, func(i, j int) bool { return result[i].Handle < result[j].Handle })
+	return result
+}
+
+// processUnmanagedMember handles a member who is only on `managed: false`
+// teams: the foundation-CSV gate and LFX resolution are skipped entirely,
+// and a missing maintainer is created from the GitHub profile name (falling
+// back to the handle) so team reconciliation can place them under their team.
+func (a *AutoMaintainerAdder) processUnmanagedMember(ctx context.Context, project model.Project, result *DiscoveryResult, record FoundationMaintainerRecord, normalized string, existing model.Maintainer, hasExisting bool, linked map[uint]struct{}, now time.Time, teamName string, summary *AutoAddSummary) error {
+	if hasExisting {
+		if _, ok := linked[existing.ID]; ok {
+			return nil
+		}
+		if !a.AutoAddMaintainers {
+			summary.WouldLinkMaintainers++
+			summary.WouldLink = append(summary.WouldLink, a.candidateSummary(project, record, normalized, &existing, nil))
+			return nil
+		}
+		summary.LinkedMaintainers++
+		if err := a.logAutoAdd(project, &existing, record, result, nil, now, "linked", teamName); err != nil {
+			summary.AuditFailures++
+		}
+		return nil
+	}
+
+	if !a.AutoAddMaintainers {
+		summary.WouldCreateMaintainers++
+		summary.WouldCreate = append(summary.WouldCreate, a.candidateSummary(project, record, normalized, nil, nil))
+		return nil
+	}
+
+	name := a.resolveMaintainerName(ctx, normalized, "")
+	if name == "" {
+		name = normalized
+	}
+	maintainer, created, _, err := a.Store.UpsertMaintainerWithIdentity(project.ID, name, "EMAIL_MISSING", displayGitHub(record, normalized), "", "")
+	if err != nil {
+		return err
+	}
+	if created {
+		summary.CreatedMaintainers++
+	} else {
+		summary.LinkedMaintainers++
+	}
+	if maintainer != nil {
+		if _, err := a.Store.AdoptMaintainerIdentityObservations(maintainer.ID, project.ID, "github:"+normalized); err != nil {
+			summary.AuditFailures++
+		}
+	}
+	if err := a.logAutoAdd(project, maintainer, record, result, nil, now, actionFor(created), teamName); err != nil {
+		summary.AuditFailures++
+	}
+	return nil
 }
 
 func (a *AutoMaintainerAdder) writeFoundationObservation(ctx context.Context, projectID uint, maintainerID *uint, github string, record FoundationMaintainerRecord, now time.Time, status, reason string, lookupPerformed bool, extra map[string]any) error {

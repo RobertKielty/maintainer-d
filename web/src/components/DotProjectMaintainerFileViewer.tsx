@@ -9,7 +9,7 @@ type KnownMaintainer = {
   id: number;
   name: string;
   github: string;
-  status?: string;
+  standing?: "active" | "emeritus";
 };
 
 type DotProjectMaintainerFileViewerProps = {
@@ -24,6 +24,9 @@ type DotProjectMaintainerFileViewerProps = {
 
 type MaintainerTeam = {
   name: string;
+  // .project's rule (cncf/automation#602): a team is managed unless it
+  // explicitly says `managed: false`; a missing field means managed.
+  managed: boolean;
   members: string[];
 };
 
@@ -98,8 +101,10 @@ const parseMaintainerTeams = (source: string): { teams: MaintainerTeam[]; errors
         if (!name) {
           continue;
         }
+        const managedNode = mapValue(team, "managed");
         teams.push({
           name,
+          managed: !(isScalar(managedNode) && managedNode.value === false),
           members: scalarSeqValues(mapValue(team, "members")),
         });
       }
@@ -219,7 +224,7 @@ const activeMaintainerHandles = (maintainers: KnownMaintainer[]): KnownMaintaine
   const active: KnownMaintainer[] = [];
 
   for (const maintainer of maintainers) {
-    if ((maintainer.status || "").toLowerCase() !== "active") {
+    if (maintainer.standing !== "active") {
       continue;
     }
     const normalized = normalizeHandle(maintainer.github);
@@ -235,13 +240,58 @@ const activeMaintainerHandles = (maintainers: KnownMaintainer[]): KnownMaintaine
 
 const leadingWhitespaceLength = (line: string): number => line.match(/^\s*/)?.[0].length ?? 0;
 
-// Matches a `- name: <anything>` list item under a `teams:` sequence. It
-// used to require the literal name "project-maintainers" - upstream
-// (cncf/automation#602) dropped that requirement, so every team is now a
-// maintainer team regardless of its name. The patch-preview write path
-// still has to pick one team to patch into, so it targets whichever team
-// comes first in the file.
+// Matches a `- name: <anything>` list item under a `teams:` sequence. Team
+// names are informational (cncf/automation#602); the patch-preview write path
+// targets the first team that is managed, i.e. the first whose block does not
+// say `managed: false` - the same team the server-side roster PR patches.
 const isMaintainerTeamNameLine = (line: string): boolean => /^\s*(?:-\s*)?name:\s*\S.*$/i.test(line);
+
+const isManagedFalseLine = (line: string): boolean =>
+  /^\s*(?:-\s*)?managed:\s*["']?false["']?\s*(?:#.*)?$/i.test(line);
+
+const isBlankOrComment = (line: string): boolean => {
+  const trimmed = line.trim();
+  return trimmed === "" || trimmed.startsWith("#");
+};
+
+// Mirrors dotproject.teamBlockIsUnmanaged: the team's block starts at its
+// `- ` list item and ends at the first line indented no deeper than it.
+const isUnmanagedTeamBlock = (lines: string[], nameIndex: number): boolean => {
+  let itemIndex = nameIndex;
+  if (!lines[nameIndex].trim().startsWith("-")) {
+    const keyIndent = leadingWhitespaceLength(lines[nameIndex]);
+    for (let index = nameIndex - 1; index >= 0; index -= 1) {
+      if (isBlankOrComment(lines[index])) {
+        continue;
+      }
+      const indent = leadingWhitespaceLength(lines[index]);
+      if (lines[index].trim().startsWith("-") && indent < keyIndent) {
+        itemIndex = index;
+        break;
+      }
+      if (indent < keyIndent) {
+        break;
+      }
+    }
+  }
+  const itemIndent = leadingWhitespaceLength(lines[itemIndex]);
+  for (let index = itemIndex; index < lines.length; index += 1) {
+    const line = lines[index];
+    if (isBlankOrComment(line)) {
+      continue;
+    }
+    if (index > itemIndex && leadingWhitespaceLength(line) <= itemIndent) {
+      return false;
+    }
+    if (isManagedFalseLine(line)) {
+      const indent = leadingWhitespaceLength(line);
+      if (index === itemIndex || (indent > itemIndent && indent <= itemIndent + 2)) {
+        return true;
+      }
+    }
+  }
+  return false;
+};
 
 const isMembersLine = (line: string): boolean => /^\s*members:\s*(?:#.*)?$/i.test(line);
 
@@ -397,7 +447,9 @@ const buildMaintainerPatchPreview = (source: string, missingHandles: string[]): 
   }
 
   const originalLines = splitSourceLines(source);
-  const teamNameIndex = originalLines.findIndex(isMaintainerTeamNameLine);
+  const teamNameIndex = originalLines.findIndex(
+    (line, index) => isMaintainerTeamNameLine(line) && !isUnmanagedTeamBlock(originalLines, index),
+  );
 
   if (teamNameIndex < 0) {
     return {
@@ -523,21 +575,16 @@ export default function DotProjectMaintainerFileViewer({
     }
     return known;
   }, [activeMaintainers]);
-  // Every team in the file is a maintainer team - upstream (cncf/automation#602)
-  // dropped the requirement that this be a team literally named
-  // "project-maintainers". maintainer-d does not yet read upstream's
-  // `managed` flag (see maintainer-d#173/#172), so as an interim rule every
-  // team's members count, matching upstream's default for files that never
-  // set `managed` at all.
+  // Only managed teams count (a team without `managed: false` is managed), so
+  // the viewer's count and diff agree with the server's displayed
+  // `.project` maintainer count and roster.
+  const managedTeams = useMemo(() => parsed.teams.filter((team) => team.managed), [parsed.teams]);
   const allTeamMembers = useMemo(
-    () => parsed.teams.flatMap((team) => team.members),
-    [parsed.teams],
+    () => Array.from(new Set(managedTeams.flatMap((team) => team.members.map(normalizeHandle)).filter(Boolean))),
+    [managedTeams],
   );
-  const maintainerTeamHandles = useMemo(
-    () => new Set(allTeamMembers.map(normalizeHandle).filter(Boolean)),
-    [allTeamMembers],
-  );
-  const memberCount = parsed.teams.reduce((total, team) => total + team.members.length, 0);
+  const maintainerTeamHandles = useMemo(() => new Set(allTeamMembers), [allTeamMembers]);
+  const memberCount = allTeamMembers.length;
   const missingProjectMaintainers = allTeamMembers.filter(
     (member) => !activeMaintainersByHandle.has(normalizeHandle(member)),
   );
@@ -623,7 +670,7 @@ export default function DotProjectMaintainerFileViewer({
         </div>
         <div className={styles.dotProjectYamlStats}>
           <span>{parsed.teams.length} teams</span>
-          <span>{memberCount} members</span>
+          <span>{memberCount} managed members</span>
         </div>
       </div>
 
@@ -635,6 +682,12 @@ export default function DotProjectMaintainerFileViewer({
       {parsed.errors.length === 0 && parsed.teams.length === 0 ? (
         <div className={styles.dotProjectYamlParseError}>
           Validation issue: no maintainer teams were found in the cached maintainer file.
+        </div>
+      ) : null}
+      {parsed.errors.length === 0 && parsed.teams.length > 0 && managedTeams.length === 0 ? (
+        <div className={styles.dotProjectYamlParseError}>
+          Validation issue: no managed team found. Every team in the cached maintainer file says{" "}
+          <code>managed: false</code>.
         </div>
       ) : null}
       {missingProjectMaintainers.length > 0 ? (
@@ -683,7 +736,14 @@ export default function DotProjectMaintainerFileViewer({
           {parsed.teams.map((team) => (
             <section className={styles.dotProjectTeamCard} key={team.name}>
               <div className={styles.dotProjectTeamHeader}>
-                <span className={styles.dotProjectTeamName}>{team.name}</span>
+                <span className={styles.dotProjectTeamName}>
+                  {team.name}
+                  {team.managed ? null : (
+                    <span className={styles.dotProjectTeamUnmanaged} title="managed: false - not provisioned by .project">
+                      unmanaged
+                    </span>
+                  )}
+                </span>
                 <span className={styles.dotProjectTeamMeta}>{team.members.length} members</span>
               </div>
               <div className={styles.dotProjectMemberList}>
@@ -711,7 +771,10 @@ export default function DotProjectMaintainerFileViewer({
         })}
       </div>
 
-      {showPatchPreview ? (
+      {/* Only propose a PR when active maintainer-d maintainers are missing from
+          the file's managed teams; on an adopted project that roster is the file
+          itself, so there is nothing to add. */}
+      {showPatchPreview && missingFileMaintainers.length > 0 ? (
         <section className={styles.dotProjectPatchPreview} aria-label="Pull request preview">
           <div className={styles.dotProjectPatchHeader}>
             <div>

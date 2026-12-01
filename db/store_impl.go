@@ -53,22 +53,28 @@ func (s *SQLStore) GetProjectsUsingService(serviceID uint) ([]model.Project, err
 	err := s.db.
 		Joins("JOIN remote_teams st ON st.project_id = projects.id").
 		Where("st.service_id = ?", serviceID).
-		Preload("Maintainers.Company").
 		Find(&projects).Error
-	return projects, err
+	if err != nil {
+		return nil, err
+	}
+	if err := s.LoadProjectMaintainers(ProjectPtrs(projects)); err != nil {
+		return nil, err
+	}
+	return projects, nil
 }
 
 func (s *SQLStore) GetProjectByID(projectID uint) (*model.Project, error) {
 	var project model.Project
 	err := s.db.
-		Preload("Maintainers").
-		Preload("Maintainers.Company").
 		Preload("Services").
 		First(&project, projectID).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrProjectNotFound
 		}
+		return nil, err
+	}
+	if err := s.LoadProjectMaintainers([]*model.Project{&project}); err != nil {
 		return nil, err
 	}
 	return &project, nil
@@ -90,8 +96,13 @@ func (s *SQLStore) ListProjects() ([]model.Project, error) {
 // ListProjectsWithMaintainers returns all projects with maintainer associations preloaded.
 func (s *SQLStore) ListProjectsWithMaintainers() ([]model.Project, error) {
 	var projects []model.Project
-	err := s.db.Preload("Maintainers").Preload("Maintainers.Company").Find(&projects).Error
-	return projects, err
+	if err := s.db.Find(&projects).Error; err != nil {
+		return nil, err
+	}
+	if err := s.LoadProjectMaintainers(ProjectPtrs(projects)); err != nil {
+		return nil, err
+	}
+	return projects, nil
 }
 
 func (s *SQLStore) ListMaintainers() ([]model.Maintainer, error) {
@@ -160,7 +171,12 @@ func (s *SQLStore) UpdateProjectDotProjectMetadata(projectID uint, patch model.P
 	return nil
 }
 
-func (s *SQLStore) PersistDotProjectSync(projectID uint, patch model.Project, state *model.DotProjectSyncState) error {
+// PersistDotProjectSync writes a project's dot-project sync state and patch
+// and, when teams is non-nil, reconciles its dot-project teams - all in one
+// transaction, so state, count and teams commit together. A nil teams leaves
+// the project's stored teams untouched (file missing, unparseable, or the
+// sync failed before teams could be resolved).
+func (s *SQLStore) PersistDotProjectSync(projectID uint, patch model.Project, state *model.DotProjectSyncState, teams *[]TeamWithMemberIDs) error {
 	return s.db.Transaction(func(tx *gorm.DB) error {
 		result := tx.Model(&model.Project{}).
 			Where("id = ?", projectID).
@@ -173,6 +189,11 @@ func (s *SQLStore) PersistDotProjectSync(projectID uint, patch model.Project, st
 		}
 		if state != nil {
 			if err := tx.Save(state).Error; err != nil {
+				return err
+			}
+		}
+		if teams != nil {
+			if err := replaceDotProjectTeams(tx, projectID, *teams); err != nil {
 				return err
 			}
 		}
@@ -270,20 +291,10 @@ func (s *SQLStore) UpsertMaintainerWithIdentity(projectID uint, name, email, git
 		created = true
 	}
 
-	var existingLink int64
-	if err := tx.Model(&model.MaintainerProject{}).
-		Where("maintainer_id = ? AND project_id = ?", maintainer.ID, project.ID).
-		Count(&existingLink).Error; err != nil {
-		tx.Rollback()
-		return nil, false, false, err
-	}
-	linked := existingLink == 0
-	if linked {
-		if err := tx.Model(&maintainer).Association("Projects").Append(&project); err != nil {
-			tx.Rollback()
-			return nil, false, false, err
-		}
-	}
+	// Upserting no longer links the maintainer to the project: membership
+	// lives on project teams now, and callers that want a link call
+	// AddLegacyTeamMember (unadopted projects) themselves.
+	linked := false
 
 	if err := tx.Commit().Error; err != nil {
 		return nil, false, false, err
@@ -365,112 +376,18 @@ func (s *SQLStore) CreateCompany(name string) (*model.Company, error) {
 
 func (s *SQLStore) GetMaintainersByProject(projectID uint) ([]model.Maintainer, error) {
 	var project model.Project
-	err := s.db.
-		Preload("Maintainers.Company").
-		First(&project, projectID).Error
+	err := s.db.First(&project, projectID).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrProjectNotFound
 		}
 		return nil, err
 	}
+	if err := s.LoadProjectMaintainers([]*model.Project{&project}); err != nil {
+		return nil, err
+	}
 	return project.Maintainers, nil
 
-}
-
-// ListMaintainerProjectStatuses returns each maintainer's status on the given project, keyed
-// by maintainer ID.
-func (s *SQLStore) ListMaintainerProjectStatuses(projectID uint) (map[uint]model.MaintainerStatus, error) {
-	var links []model.MaintainerProject
-	if err := s.db.Where("project_id = ?", projectID).Find(&links).Error; err != nil {
-		return nil, err
-	}
-	statuses := make(map[uint]model.MaintainerStatus, len(links))
-	for _, link := range links {
-		statuses[link.MaintainerID] = link.Status
-	}
-	return statuses, nil
-}
-
-// GetMaintainerProjectStatuses returns a maintainer's status on each project they belong to,
-// keyed by project ID.
-func (s *SQLStore) GetMaintainerProjectStatuses(maintainerID uint) (map[uint]model.MaintainerStatus, error) {
-	var links []model.MaintainerProject
-	if err := s.db.Where("maintainer_id = ?", maintainerID).Find(&links).Error; err != nil {
-		return nil, err
-	}
-	statuses := make(map[uint]model.MaintainerStatus, len(links))
-	for _, link := range links {
-		statuses[link.ProjectID] = link.Status
-	}
-	return statuses, nil
-}
-
-// ListMaintainersActiveOnAnyProject reports, for each of the given maintainer IDs, whether
-// they are Active on at least one project. This is the semantics used for project-agnostic
-// views (search, LFX enrichment) where a single global status no longer exists.
-func (s *SQLStore) ListMaintainersActiveOnAnyProject(maintainerIDs []uint) (map[uint]bool, error) {
-	active := make(map[uint]bool, len(maintainerIDs))
-	if len(maintainerIDs) == 0 {
-		return active, nil
-	}
-	var activeIDs []uint
-	if err := s.db.Model(&model.MaintainerProject{}).
-		Distinct("maintainer_id").
-		Where("maintainer_id IN ? AND status = ?", maintainerIDs, model.ActiveMaintainer).
-		Pluck("maintainer_id", &activeIDs).Error; err != nil {
-		return nil, err
-	}
-	for _, id := range activeIDs {
-		active[id] = true
-	}
-	return active, nil
-}
-
-// UpdateMaintainerProjectStatus updates a maintainer's status on a single project, leaving
-// their status on every other project untouched.
-func (s *SQLStore) UpdateMaintainerProjectStatus(maintainerID, projectID uint, status model.MaintainerStatus) error {
-	if !status.IsValid() {
-		return fmt.Errorf("invalid maintainer status %q", status)
-	}
-	result := s.db.Model(&model.MaintainerProject{}).
-		Where("maintainer_id = ? AND project_id = ?", maintainerID, projectID).
-		Update("status", status)
-	if result.Error != nil {
-		return result.Error
-	}
-	if result.RowsAffected == 0 {
-		return gorm.ErrRecordNotFound
-	}
-	return nil
-}
-
-// UpdateMaintainersProjectStatus updates multiple maintainers' status on a single project.
-func (s *SQLStore) UpdateMaintainersProjectStatus(maintainerIDs []uint, projectID uint, status model.MaintainerStatus) error {
-	if len(maintainerIDs) == 0 {
-		return nil
-	}
-	if !status.IsValid() {
-		return fmt.Errorf("invalid maintainer status %q", status)
-	}
-	return s.db.Model(&model.MaintainerProject{}).
-		Where("maintainer_id IN ? AND project_id = ?", maintainerIDs, projectID).
-		Update("status", status).Error
-}
-
-// GetMaintainerProjectStatus returns a maintainer's status on a single project.
-func (s *SQLStore) GetMaintainerProjectStatus(maintainerID, projectID uint) (model.MaintainerStatus, error) {
-	var link model.MaintainerProject
-	err := s.db.
-		Where("maintainer_id = ? AND project_id = ?", maintainerID, projectID).
-		First(&link).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return "", gorm.ErrRecordNotFound
-	}
-	if err != nil {
-		return "", err
-	}
-	return link.Status, nil
 }
 
 // UpdateMaintainerDetails updates a maintainer's editable fields and returns the updated record.
@@ -512,7 +429,10 @@ func (s *SQLStore) UpdateMaintainerDetails(maintainerID uint, name, email, githu
 	}
 
 	var maintainer model.Maintainer
-	if err := s.db.Preload("Company").Preload("Projects").First(&maintainer, maintainerID).Error; err != nil {
+	if err := s.db.Preload("Company").First(&maintainer, maintainerID).Error; err != nil {
+		return nil, err
+	}
+	if err := s.LoadMaintainerProjects([]*model.Maintainer{&maintainer}); err != nil {
 		return nil, err
 	}
 	return &maintainer, nil
@@ -675,10 +595,10 @@ func (s *SQLStore) GetProjectRemoteTeamMap(serviceName string) (map[uint]*model.
 }
 func (s *SQLStore) GetProjectMapByName() (map[string]model.Project, error) {
 	var projects []model.Project
-	if err := s.db.
-		Preload("Maintainers").
-		Preload("Maintainers.Company").
-		Find(&projects).Error; err != nil {
+	if err := s.db.Find(&projects).Error; err != nil {
+		return nil, err
+	}
+	if err := s.LoadProjectMaintainers(ProjectPtrs(projects)); err != nil {
 		return nil, err
 	}
 
@@ -1104,4 +1024,446 @@ func (s *SQLStore) IsStaffGitHubAccount(githubAccount string) (bool, error) {
 		Where("LOWER(git_hub_account) = ?", strings.ToLower(githubAccount)).
 		Count(&count).Error
 	return count > 0, err
+}
+
+// ProjectPtrs returns pointers to each element of projects, for LoadProjectMaintainers.
+func ProjectPtrs(projects []model.Project) []*model.Project {
+	ptrs := make([]*model.Project, len(projects))
+	for i := range projects {
+		ptrs[i] = &projects[i]
+	}
+	return ptrs
+}
+
+// MaintainerPtrs returns pointers to each element of maintainers, for LoadMaintainerProjects.
+func MaintainerPtrs(maintainers []model.Maintainer) []*model.Maintainer {
+	ptrs := make([]*model.Maintainer, len(maintainers))
+	for i := range maintainers {
+		ptrs[i] = &maintainers[i]
+	}
+	return ptrs
+}
+
+// TeamWithMemberIDs is one team of a project's .project maintainers file, with
+// its members resolved to maintainer IDs.
+type TeamWithMemberIDs struct {
+	Name      string
+	Managed   *bool
+	MemberIDs []uint
+}
+
+// managedUpdateValue converts a *bool into a value a GORM Updates map can
+// store: a literal nil clears the column, a typed-nil *bool would not.
+func managedUpdateValue(v *bool) any {
+	if v == nil {
+		return nil
+	}
+	return *v
+}
+
+// hardDeleteTeams removes the given teams and their memberships. Memberships
+// are deleted explicitly because SQLite does not enforce the cascade unless
+// foreign keys are switched on.
+func hardDeleteTeams(tx *gorm.DB, teamIDs []uint) error {
+	if len(teamIDs) == 0 {
+		return nil
+	}
+	if err := tx.Where("project_team_id IN ?", teamIDs).Delete(&model.ProjectTeamMaintainer{}).Error; err != nil {
+		return err
+	}
+	return tx.Unscoped().Where("id IN ?", teamIDs).Delete(&model.ProjectTeam{}).Error
+}
+
+// ReplaceDotProjectTeams makes the project's dot-project teams match teams:
+// teams are upserted by name, memberships are diffed (existing rows are left
+// untouched so their joined_at survives), dot-project teams no longer listed
+// are hard-deleted, and the project's maintainer-d teams are hard-deleted
+// because the project is now adopted. When tx is nil the work runs in its own
+// transaction on the store's DB.
+func (s *SQLStore) ReplaceDotProjectTeams(tx *gorm.DB, projectID uint, teams []TeamWithMemberIDs) error {
+	if tx == nil {
+		return s.db.Transaction(func(inner *gorm.DB) error {
+			return replaceDotProjectTeams(inner, projectID, teams)
+		})
+	}
+	return replaceDotProjectTeams(tx, projectID, teams)
+}
+
+func replaceDotProjectTeams(tx *gorm.DB, projectID uint, teams []TeamWithMemberIDs) error {
+	var existing []model.ProjectTeam
+	if err := tx.Where("project_id = ? AND source = ?", projectID, model.TeamSourceDotProject).
+		Find(&existing).Error; err != nil {
+		return err
+	}
+	existingByName := make(map[string]model.ProjectTeam, len(existing))
+	for _, team := range existing {
+		existingByName[team.Name] = team
+	}
+
+	// Merge duplicate names so each team is written once.
+	type wantedTeam struct {
+		managed *bool
+		members map[uint]struct{}
+	}
+	var order []string
+	wanted := make(map[string]*wantedTeam, len(teams))
+	for _, team := range teams {
+		w, ok := wanted[team.Name]
+		if !ok {
+			w = &wantedTeam{members: map[uint]struct{}{}}
+			wanted[team.Name] = w
+			order = append(order, team.Name)
+		}
+		w.managed = team.Managed
+		for _, id := range team.MemberIDs {
+			if id != 0 {
+				w.members[id] = struct{}{}
+			}
+		}
+	}
+
+	for _, name := range order {
+		w := wanted[name]
+		team, ok := existingByName[name]
+		if ok {
+			if err := tx.Model(&model.ProjectTeam{}).Where("id = ?", team.ID).
+				Updates(map[string]any{"managed": managedUpdateValue(w.managed)}).Error; err != nil {
+				return err
+			}
+		} else {
+			team = model.ProjectTeam{
+				ProjectID: projectID,
+				Name:      name,
+				Managed:   w.managed,
+				Source:    model.TeamSourceDotProject,
+			}
+			if err := tx.Omit(clause.Associations).Create(&team).Error; err != nil {
+				return err
+			}
+		}
+
+		var currentIDs []uint
+		if err := tx.Model(&model.ProjectTeamMaintainer{}).
+			Where("project_team_id = ?", team.ID).
+			Pluck("maintainer_id", &currentIDs).Error; err != nil {
+			return err
+		}
+		current := make(map[uint]struct{}, len(currentIDs))
+		var removed []uint
+		for _, id := range currentIDs {
+			current[id] = struct{}{}
+			if _, keep := w.members[id]; !keep {
+				removed = append(removed, id)
+			}
+		}
+		if len(removed) > 0 {
+			if err := tx.Where("project_team_id = ? AND maintainer_id IN ?", team.ID, removed).
+				Delete(&model.ProjectTeamMaintainer{}).Error; err != nil {
+				return err
+			}
+		}
+		var added []model.ProjectTeamMaintainer
+		for id := range w.members {
+			if _, ok := current[id]; !ok {
+				added = append(added, model.ProjectTeamMaintainer{ProjectTeamID: team.ID, MaintainerID: id})
+			}
+		}
+		if len(added) > 0 {
+			if err := tx.Omit(clause.Associations).Create(&added).Error; err != nil {
+				return err
+			}
+		}
+	}
+
+	var stale []uint
+	for _, team := range existing {
+		if _, ok := wanted[team.Name]; !ok {
+			stale = append(stale, team.ID)
+		}
+	}
+	var legacy []uint
+	if err := tx.Model(&model.ProjectTeam{}).
+		Where("project_id = ? AND source = ?", projectID, model.TeamSourceMaintainerD).
+		Pluck("id", &legacy).Error; err != nil {
+		return err
+	}
+	return hardDeleteTeams(tx, append(stale, legacy...))
+}
+
+func isProjectAdopted(tx *gorm.DB, projectID uint) (bool, error) {
+	var count int64
+	if err := tx.Model(&model.ProjectTeam{}).
+		Where("project_id = ? AND source = ?", projectID, model.TeamSourceDotProject).
+		Count(&count).Error; err != nil {
+		return false, err
+	}
+	return count > 0, nil
+}
+
+// IsProjectAdopted reports whether the project has at least one team sourced
+// from its .project repo.
+func (s *SQLStore) IsProjectAdopted(projectID uint) (bool, error) {
+	return isProjectAdopted(s.db, projectID)
+}
+
+// AddLegacyTeamMember puts the maintainer on the project's managed
+// maintainer-d team, creating the team if needed. It is a no-op when the
+// maintainer is already on it, and returns ErrProjectAdopted when the
+// project's maintainers come from its .project repo.
+func (s *SQLStore) AddLegacyTeamMember(projectID, maintainerID uint) error {
+	return s.db.Transaction(func(tx *gorm.DB) error {
+		var project model.Project
+		if err := tx.Select("id").First(&project, projectID).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrProjectNotFound
+			}
+			return err
+		}
+		adopted, err := isProjectAdopted(tx, projectID)
+		if err != nil {
+			return err
+		}
+		if adopted {
+			return ErrProjectAdopted
+		}
+		var team model.ProjectTeam
+		result := tx.Where("project_id = ? AND source = ? AND name = ?", projectID, model.TeamSourceMaintainerD, model.LegacyTeamName).
+			Order("id ASC").Limit(1).Find(&team)
+		if result.Error != nil {
+			return result.Error
+		}
+		if team.ID == 0 {
+			team = model.ProjectTeam{
+				ProjectID: projectID,
+				Name:      model.LegacyTeamName,
+				Source:    model.TeamSourceMaintainerD,
+			}
+			if err := tx.Omit(clause.Associations).Create(&team).Error; err != nil {
+				return err
+			}
+		}
+		link := model.ProjectTeamMaintainer{ProjectTeamID: team.ID, MaintainerID: maintainerID}
+		return tx.Omit(clause.Associations).
+			Clauses(clause.OnConflict{DoNothing: true}).
+			Create(&link).Error
+	})
+}
+
+// RemoveLegacyTeamMember removes the maintainer from every maintainer-d team
+// of the project. It returns ErrProjectAdopted when the project's maintainers
+// come from its .project repo.
+func (s *SQLStore) RemoveLegacyTeamMember(projectID, maintainerID uint) error {
+	return s.db.Transaction(func(tx *gorm.DB) error {
+		adopted, err := isProjectAdopted(tx, projectID)
+		if err != nil {
+			return err
+		}
+		if adopted {
+			return ErrProjectAdopted
+		}
+		legacyTeams := tx.Model(&model.ProjectTeam{}).Select("id").
+			Where("project_id = ? AND source = ?", projectID, model.TeamSourceMaintainerD)
+		return tx.Where("maintainer_id = ? AND project_team_id IN (?)", maintainerID, legacyTeams).
+			Delete(&model.ProjectTeamMaintainer{}).Error
+	})
+}
+
+// ListProjectTeams returns the project's teams with their members, ordered by
+// source then creation.
+func (s *SQLStore) ListProjectTeams(projectID uint) ([]model.ProjectTeam, error) {
+	var teams []model.ProjectTeam
+	err := s.db.
+		Preload("Maintainers", func(db *gorm.DB) *gorm.DB { return db.Order("maintainers.name ASC") }).
+		Where("project_id = ?", projectID).
+		Order("source ASC").Order("id ASC").
+		Find(&teams).Error
+	return teams, err
+}
+
+// ListMaintainerTeams returns the live teams of live projects that the
+// maintainer is on, without their members, ordered by project, source then id.
+func (s *SQLStore) ListMaintainerTeams(maintainerID uint) ([]model.ProjectTeam, error) {
+	var teams []model.ProjectTeam
+	err := s.db.
+		Joins("JOIN project_team_maintainers ptm ON ptm.project_team_id = project_teams.id").
+		Joins("JOIN projects p ON p.id = project_teams.project_id AND p.deleted_at IS NULL").
+		Where("ptm.maintainer_id = ?", maintainerID).
+		Order("project_teams.project_id ASC").Order("project_teams.source ASC").Order("project_teams.id ASC").
+		Find(&teams).Error
+	return teams, err
+}
+
+// standingRow is one aggregated row of the standing queries.
+type standingRow struct {
+	ID     uint
+	Active int
+}
+
+// standingFrom is the shared FROM clause of the standing queries: live
+// memberships of live teams, for live maintainers and projects.
+const standingFrom = `
+	FROM project_team_maintainers ptm
+	JOIN project_teams pt ON pt.id = ptm.project_team_id AND pt.deleted_at IS NULL
+	JOIN maintainers m ON m.id = ptm.maintainer_id AND m.deleted_at IS NULL
+	JOIN projects p ON p.id = pt.project_id AND p.deleted_at IS NULL`
+
+const standingActiveExpr = `MAX(CASE WHEN pt.managed IS NULL OR pt.managed THEN 1 ELSE 0 END)`
+
+func standingsFromRows(rows []standingRow) map[uint]model.Standing {
+	standings := make(map[uint]model.Standing, len(rows))
+	for _, row := range rows {
+		if row.Active == 1 {
+			standings[row.ID] = model.StandingActive
+		} else {
+			standings[row.ID] = model.StandingEmeritus
+		}
+	}
+	return standings
+}
+
+// ProjectStandings returns each maintainer's standing on the project, keyed
+// by maintainer ID. Maintainers on no team of the project are absent.
+func (s *SQLStore) ProjectStandings(projectID uint) (map[uint]model.Standing, error) {
+	var rows []standingRow
+	if err := s.db.Raw(`SELECT ptm.maintainer_id AS id, `+standingActiveExpr+` AS active`+standingFrom+`
+	WHERE pt.project_id = ?
+	GROUP BY ptm.maintainer_id`, projectID).Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+	return standingsFromRows(rows), nil
+}
+
+// MaintainerStandings returns the maintainer's standing on each project they
+// are on a team of, keyed by project ID.
+func (s *SQLStore) MaintainerStandings(maintainerID uint) (map[uint]model.Standing, error) {
+	var rows []standingRow
+	if err := s.db.Raw(`SELECT pt.project_id AS id, `+standingActiveExpr+` AS active`+standingFrom+`
+	WHERE ptm.maintainer_id = ?
+	GROUP BY pt.project_id`, maintainerID).Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+	return standingsFromRows(rows), nil
+}
+
+// ListMaintainersActiveOnAnyProject reports, for each of the given maintainer IDs, whether
+// they are on at least one managed team of any project. This is the semantics used for
+// project-agnostic views (search, LFX enrichment).
+func (s *SQLStore) ListMaintainersActiveOnAnyProject(maintainerIDs []uint) (map[uint]bool, error) {
+	active := make(map[uint]bool, len(maintainerIDs))
+	if len(maintainerIDs) == 0 {
+		return active, nil
+	}
+	var activeIDs []uint
+	if err := s.db.Raw(`SELECT DISTINCT ptm.maintainer_id`+standingFrom+`
+	WHERE ptm.maintainer_id IN ? AND (pt.managed IS NULL OR pt.managed)`, maintainerIDs).
+		Scan(&activeIDs).Error; err != nil {
+		return nil, err
+	}
+	for _, id := range activeIDs {
+		active[id] = true
+	}
+	return active, nil
+}
+
+// membershipPair is one distinct (project, maintainer) membership.
+type membershipPair struct {
+	ProjectID    uint
+	MaintainerID uint
+}
+
+func (s *SQLStore) membershipPairs(column string, ids []uint) ([]membershipPair, error) {
+	var pairs []membershipPair
+	err := s.db.Raw(`SELECT DISTINCT pt.project_id AS project_id, ptm.maintainer_id AS maintainer_id`+standingFrom+`
+	WHERE `+column+` IN ?`, ids).Scan(&pairs).Error
+	return pairs, err
+}
+
+// LoadProjectMaintainers fills each project's Maintainers with the distinct
+// maintainers across its teams, Company preloaded, ordered by name.
+func (s *SQLStore) LoadProjectMaintainers(projects []*model.Project) error {
+	if len(projects) == 0 {
+		return nil
+	}
+	ids := make([]uint, 0, len(projects))
+	for _, p := range projects {
+		p.Maintainers = []model.Maintainer{}
+		ids = append(ids, p.ID)
+	}
+	pairs, err := s.membershipPairs("pt.project_id", ids)
+	if err != nil {
+		return err
+	}
+	if len(pairs) == 0 {
+		return nil
+	}
+	maintainerIDs := make([]uint, 0, len(pairs))
+	byMaintainer := make(map[uint][]uint)
+	for _, pair := range pairs {
+		if _, seen := byMaintainer[pair.MaintainerID]; !seen {
+			maintainerIDs = append(maintainerIDs, pair.MaintainerID)
+		}
+		byMaintainer[pair.MaintainerID] = append(byMaintainer[pair.MaintainerID], pair.ProjectID)
+	}
+	var maintainers []model.Maintainer
+	if err := s.db.Preload("Company").Where("id IN ?", maintainerIDs).
+		Order("name ASC").Order("id ASC").Find(&maintainers).Error; err != nil {
+		return err
+	}
+	byProject := make(map[uint][]*model.Project, len(projects))
+	for _, p := range projects {
+		byProject[p.ID] = append(byProject[p.ID], p)
+	}
+	for _, m := range maintainers {
+		for _, projectID := range byMaintainer[m.ID] {
+			for _, p := range byProject[projectID] {
+				p.Maintainers = append(p.Maintainers, m)
+			}
+		}
+	}
+	return nil
+}
+
+// LoadMaintainerProjects fills each maintainer's Projects with the distinct
+// projects they are on any team of, ordered by name.
+func (s *SQLStore) LoadMaintainerProjects(maintainers []*model.Maintainer) error {
+	if len(maintainers) == 0 {
+		return nil
+	}
+	ids := make([]uint, 0, len(maintainers))
+	for _, m := range maintainers {
+		m.Projects = []model.Project{}
+		ids = append(ids, m.ID)
+	}
+	pairs, err := s.membershipPairs("ptm.maintainer_id", ids)
+	if err != nil {
+		return err
+	}
+	if len(pairs) == 0 {
+		return nil
+	}
+	projectIDs := make([]uint, 0, len(pairs))
+	byProject := make(map[uint][]uint)
+	for _, pair := range pairs {
+		if _, seen := byProject[pair.ProjectID]; !seen {
+			projectIDs = append(projectIDs, pair.ProjectID)
+		}
+		byProject[pair.ProjectID] = append(byProject[pair.ProjectID], pair.MaintainerID)
+	}
+	var projects []model.Project
+	if err := s.db.Where("id IN ?", projectIDs).
+		Order("name ASC").Order("id ASC").Find(&projects).Error; err != nil {
+		return err
+	}
+	byMaintainer := make(map[uint][]*model.Maintainer, len(maintainers))
+	for _, m := range maintainers {
+		byMaintainer[m.ID] = append(byMaintainer[m.ID], m)
+	}
+	for _, p := range projects {
+		for _, maintainerID := range byProject[p.ID] {
+			for _, m := range byMaintainer[maintainerID] {
+				m.Projects = append(m.Projects, p)
+			}
+		}
+	}
+	return nil
 }

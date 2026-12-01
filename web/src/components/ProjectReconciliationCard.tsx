@@ -19,8 +19,16 @@ type MaintainerSummary = {
   name: string;
   github: string;
   inMaintainerRef: boolean;
-  status?: string;
+  standing: "active" | "emeritus";
+  teams: string[];
   company?: string;
+};
+
+type ProjectTeamSummary = {
+  name: string;
+  managed: boolean;
+  source: "dot-project" | "maintainer-d";
+  memberIds: number[];
 };
 
 type ServiceSummary = {
@@ -41,6 +49,7 @@ type FossaInviteSummary = {
   lastError?: string | null;
   sentAt?: string | null;
   lastCheckedAt?: string | null;
+  maintainerId?: number;
 };
 
 type FossaTeamMemberSummary = {
@@ -48,6 +57,7 @@ type FossaTeamMemberSummary = {
   name: string;
   github: string;
   email: string;
+  teams: string[];
 };
 
 type FossaInviteIneligibleSummary = {
@@ -56,6 +66,7 @@ type FossaInviteIneligibleSummary = {
   github: string;
   email: string;
   reason: string;
+  teams: string[];
 };
 
 type FossaInviteCandidateSummary = {
@@ -63,6 +74,7 @@ type FossaInviteCandidateSummary = {
   name: string;
   github: string;
   email: string;
+  teams: string[];
 };
 
 type DotProjectSyncStateSummary = {
@@ -170,6 +182,8 @@ type ProjectReconciliationCardProps = {
   fossaInviteIneligible?: FossaInviteIneligibleSummary[];
   fossaInviteCandidates?: FossaInviteCandidateSummary[];
   maintainers: MaintainerSummary[];
+  teams?: ProjectTeamSummary[];
+  adopted?: boolean;
   services: ServiceSummary[];
   createdAt?: string | null;
   updatedAt?: string | null;
@@ -181,7 +195,6 @@ type ProjectReconciliationCardProps = {
   canEdit?: boolean;
   onAddMaintainer?: (payload: AddMaintainerPayload) => Promise<void>;
   onUpdateMaintainerRef?: (ref: string) => Promise<void>;
-  onBulkStatusChange?: (ids: number[], status: string) => Promise<void>;
   activeSection?: ProjectSectionId;
   sectionNavItems?: ProjectSectionNavItem[];
   hideSectionMenu?: boolean;
@@ -308,6 +321,8 @@ export default function ProjectReconciliationCard({
   fossaInviteCandidates = [],
   services,
   maintainers,
+  teams = [],
+  adopted = false,
   createdAt,
   updatedAt,
   updatedBy,
@@ -318,7 +333,6 @@ export default function ProjectReconciliationCard({
   canEdit = false,
   onAddMaintainer,
   onUpdateMaintainerRef,
-  onBulkStatusChange,
   activeSection: controlledSection,
   sectionNavItems,
   hideSectionMenu = false,
@@ -400,158 +414,98 @@ export default function ProjectReconciliationCard({
     return Object.fromEntries(entries) as Record<string, string>;
   }, [refLines]);
 
-  const [selectedMaintainers, setSelectedMaintainers] = useState<Set<number>>(new Set());
-  const toggleSelected = (id: number) => {
-    setSelectedMaintainers((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) {
-        next.delete(id);
-      } else {
-        next.add(id);
+  const teamGroups = useMemo(() => {
+    const byId = new Map(maintainers.map((maintainer) => [maintainer.id, maintainer]));
+    const onATeam = new Set<number>();
+    const groups = teams.map((team) => {
+      const items: MaintainerSummary[] = [];
+      for (const id of team.memberIds || []) {
+        const maintainer = byId.get(id);
+        if (maintainer) {
+          items.push(maintainer);
+          onATeam.add(id);
+        }
       }
-      return next;
+      return {
+        key: `${team.source}:${team.name}`,
+        name: team.name,
+        managed: team.managed,
+        items,
+      };
     });
-  };
+    const unassigned = maintainers.filter((maintainer) => !onATeam.has(maintainer.id));
+    return { groups, unassigned };
+  }, [maintainers, teams]);
 
-  const clearSelection = () => setSelectedMaintainers(new Set());
+  const renderMaintainerRow = (maintainer: MaintainerSummary) => (
+    <li key={maintainer.id} className={styles.listItem}>
+      <div className={styles.listRow}>
+        <Link className={styles.link} href={`/maintainers/${maintainer.id}`}>
+          {maintainer.name || maintainer.github || "Unknown maintainer"}
+        </Link>
+        {maintainer.github ? <span className={styles.secondary}>@{maintainer.github}</span> : null}
+        {maintainer.company ? <span className={styles.secondary}>{maintainer.company}</span> : null}
+        {refStatus === "fetched" ? (
+          maintainer.inMaintainerRef ? null : (
+            <span className={`${styles.statusBadge} ${styles.statusWarn}`}>NOT PRESENT</span>
+          )
+        ) : (
+          <span className={`${styles.statusBadge} ${styles.statusMuted}`}>Not checked</span>
+        )}
+      </div>
+    </li>
+  );
 
-  const groupedMaintainers = useMemo(() => {
-    const order = ["active", "archived", "emeritus", "retired"];
-    const labels: Record<string, string> = {
-      active: "Active",
-      archived: "Archived",
-      emeritus: "Emeritus",
-      retired: "Retired",
-    };
-    const groups: { key: string; label: string; items: MaintainerSummary[] }[] = order.map((k) => ({
-      key: k,
-      label: labels[k],
-      items: [],
-    }));
-    const bucket: Record<string, MaintainerSummary[]> = {};
-    for (const m of maintainers) {
-      const key = (m.status || "").toLowerCase();
-      bucket[key] = bucket[key] || [];
-      bucket[key].push(m);
-    }
-    return groups
-      .map((g) => ({
-        ...g,
-        items: bucket[g.key] || [],
-      }))
-      .filter((g) => g.items.length > 0);
-  }, [maintainers]);
+  const renderAdoptedNote = () => (
+    <p className={styles.adoptedNote}>
+      Maintainers of this project are managed in its{" "}
+      {dotProjectRepoRef ? (
+        <a className={styles.link} href={dotProjectRepoRef} target="_blank" rel="noreferrer">
+          .project repo
+        </a>
+      ) : (
+        <code>.project</code>
+      )}
+      {dotProjectRepoRef ? "" : " repo"}.
+    </p>
+  );
+
+  const memberCountLabel = (count: number) => `${count} ${count === 1 ? "member" : "members"}`;
 
   const renderMaintainerGroups = () => (
     <div className={styles.groupStack}>
-      {groupedMaintainers.map((group) => (
-        <div key={group.key} className={styles.group}>
-          <div className={styles.groupHeader}>{group.label}</div>
-          {group.items.length > 1 ? (
-            <label className={styles.selectAll}>
-              <input
-                type="checkbox"
-                checked={group.items.every((m) => selectedMaintainers.has(m.id))}
-                onChange={(e) => {
-                  const allSelected = e.target.checked;
-                  setSelectedMaintainers((prev) => {
-                    const next = new Set(prev);
-                    if (allSelected) {
-                      group.items.forEach((m) => next.add(m.id));
-                    } else {
-                      group.items.forEach((m) => next.delete(m.id));
-                    }
-                    return next;
-                  });
-                }}
-              />
-              Select all
-            </label>
-          ) : null}
-          <ul className={styles.list}>
-            {group.items.map((maintainer) => {
-              const checked = selectedMaintainers.has(maintainer.id);
-
-              return (
-                <li key={maintainer.id} className={styles.listItem}>
-                  <div className={styles.listRow}>
-                    <input
-                      type="checkbox"
-                      className={styles.checkbox}
-                      checked={checked}
-                      onChange={() => toggleSelected(maintainer.id)}
-                    />
-                    <Link className={styles.link} href={`/maintainers/${maintainer.id}`}>
-                      {maintainer.name || maintainer.github || "Unknown maintainer"}
-                    </Link>
-                    {maintainer.github ? <span className={styles.secondary}>@{maintainer.github}</span> : null}
-                    {maintainer.company ? <span className={styles.secondary}>{maintainer.company}</span> : null}
-                    {refStatus === "fetched" ? (
-                      maintainer.inMaintainerRef ? null : (
-                        <span className={`${styles.statusBadge} ${styles.statusWarn}`}>NOT PRESENT</span>
-                      )
-                    ) : (
-                      <span className={`${styles.statusBadge} ${styles.statusMuted}`}>Not checked</span>
-                    )}
-                  </div>
-                </li>
-              );
-            })}
-          </ul>
+      {teamGroups.groups.map((group) => (
+        <div key={group.key} className={styles.group} data-team={group.name}>
+          <div className={styles.teamGroupHeader}>
+            <span className={styles.teamGroupName}>{group.name}</span>
+            <span
+              className={`${styles.teamBadge} ${group.managed ? styles.teamBadgeManaged : styles.teamBadgeUnmanaged}`}
+            >
+              {group.managed ? "MANAGED" : "UNMANAGED"}
+            </span>
+            <span className={styles.teamGroupMeta}>
+              {memberCountLabel(group.items.length)} · {group.managed ? "active" : "emeritus"}
+            </span>
+          </div>
+          {group.items.length === 0 ? (
+            <div className={styles.empty}>No members.</div>
+          ) : (
+            <ul className={styles.list}>{group.items.map(renderMaintainerRow)}</ul>
+          )}
         </div>
       ))}
-      <div className={styles.bulkActions}>
-        <span className={styles.secondary}>
-          {selectedMaintainers.size > 0 ? `${selectedMaintainers.size} selected` : "No maintainers selected"}
-        </span>
-        <div className={styles.bulkButtons}>
-          <button
-            type="button"
-            className={styles.bulkButton}
-            disabled={selectedMaintainers.size === 0}
-            onClick={() => updateMaintainerStatuses("Active")}
-          >
-            Activate
-          </button>
-          <button
-            type="button"
-            className={styles.bulkButton}
-            disabled={selectedMaintainers.size === 0}
-            onClick={() => updateMaintainerStatuses("Emeritus")}
-          >
-            Emeritus
-          </button>
-          <button
-            type="button"
-            className={styles.bulkButton}
-            disabled={selectedMaintainers.size === 0}
-            onClick={() => updateMaintainerStatuses("Retired")}
-          >
-            Retire
-          </button>
-          <button
-            type="button"
-            className={`${styles.bulkButton} ${styles.bulkDanger}`}
-            disabled={selectedMaintainers.size === 0}
-            onClick={() => updateMaintainerStatuses("Archived")}
-          >
-            Archive
-          </button>
-          <button type="button" className={styles.bulkClear} onClick={clearSelection}>
-            Clear
-          </button>
+      {teamGroups.unassigned.length > 0 ? (
+        <div className={styles.group}>
+          <div className={styles.teamGroupHeader}>
+            <span className={styles.teamGroupName}>Not on a team</span>
+            <span className={styles.teamGroupMeta}>{memberCountLabel(teamGroups.unassigned.length)}</span>
+          </div>
+          <ul className={styles.list}>{teamGroups.unassigned.map(renderMaintainerRow)}</ul>
         </div>
-      </div>
+      ) : null}
     </div>
   );
 
-  const updateMaintainerStatuses = async (status: string) => {
-    if (!onBulkStatusChange) return;
-    const ids = Array.from(selectedMaintainers);
-    if (ids.length === 0) return;
-    await onBulkStatusChange(ids, status);
-    clearSelection();
-  };
   const isRefBroken = Boolean(refUrl) && refStatus !== "fetched";
   const [modalOpen, setModalOpen] = useState(false);
   const [draft, setDraft] = useState<AddMaintainerPayload | null>(null);
@@ -675,7 +629,7 @@ export default function ProjectReconciliationCard({
     return members;
   }, [fossaTeamMembers, fossaTeamSort]);
 
-  const eligibleInviteRows = useMemo(() => {
+  const allEligibleInviteRows = useMemo(() => {
     const eligibleCandidates = fossaInviteCandidates.filter((maintainer) => {
       const email = maintainer.email.trim().toLowerCase();
       return !onboardedMaintainerIds.has(maintainer.id) && !onboardedMaintainerEmails.has(email);
@@ -718,6 +672,104 @@ export default function ProjectReconciliationCard({
     });
     return rows;
   }, [fossaInviteCandidates, fossaInvitesByEmail, inviteSort, onboardedMaintainerEmails, onboardedMaintainerIds]);
+
+  const [inviteSelection, setInviteSelection] = useState<Set<number>>(new Set());
+  const [inviteTeamFilter, setInviteTeamFilter] = useState("");
+
+  // Filter options are managed teams only: people on unmanaged teams are never eligible.
+  const teamOptions = useMemo(() => {
+    const withCandidates = new Set<string>();
+    allEligibleInviteRows.forEach((row) => {
+      (row.maintainer.teams || []).forEach((name) => withCandidates.add(name));
+    });
+    return Array.from(
+      new Set(teams.filter((team) => team.managed === true && withCandidates.has(team.name)).map((team) => team.name))
+    ).sort((a, b) => a.localeCompare(b));
+  }, [allEligibleInviteRows, teams]);
+
+  const eligibleInviteRows = useMemo(() => {
+    if (inviteTeamFilter === "") {
+      return allEligibleInviteRows;
+    }
+    return allEligibleInviteRows.filter((row) => (row.maintainer.teams || []).includes(inviteTeamFilter));
+  }, [allEligibleInviteRows, inviteTeamFilter]);
+
+  const visibleEligibleIds = useMemo(
+    () => new Set(eligibleInviteRows.map((row) => row.maintainer.id)),
+    [eligibleInviteRows]
+  );
+
+  useEffect(() => {
+    if (inviteTeamFilter !== "" && !teamOptions.includes(inviteTeamFilter)) {
+      setInviteTeamFilter("");
+    }
+  }, [inviteTeamFilter, teamOptions]);
+
+  // Ticks on rows hidden by the filter (or no longer eligible) are cleared.
+  useEffect(() => {
+    setInviteSelection((prev) => {
+      const next = new Set(Array.from(prev).filter((id) => visibleEligibleIds.has(id)));
+      return next.size === prev.size ? prev : next;
+    });
+  }, [visibleEligibleIds]);
+
+  const selectedVisibleInviteIds = useMemo(
+    () => Array.from(inviteSelection).filter((id) => visibleEligibleIds.has(id)),
+    [inviteSelection, visibleEligibleIds]
+  );
+  const allVisibleInvitesSelected =
+    visibleEligibleIds.size > 0 && selectedVisibleInviteIds.length === visibleEligibleIds.size;
+
+  const toggleInviteSelected = (id: number) => {
+    setInviteSelection((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) {
+        next.delete(id);
+      } else {
+        next.add(id);
+      }
+      return next;
+    });
+  };
+
+  const toggleSelectAllVisibleInvites = () => {
+    setInviteSelection(allVisibleInvitesSelected ? new Set() : new Set(visibleEligibleIds));
+  };
+
+  const projectTeamsByMaintainerId = useMemo(() => {
+    const map = new Map<number, string[]>();
+    maintainers.forEach((maintainer) => {
+      if (maintainer.id > 0 && maintainer.teams?.length) {
+        map.set(maintainer.id, maintainer.teams);
+      }
+    });
+    [...fossaInviteIneligible, ...fossaInviteCandidates].forEach((person) => {
+      if (person.id > 0 && person.teams?.length) {
+        map.set(person.id, person.teams);
+      }
+    });
+    return map;
+  }, [fossaInviteCandidates, fossaInviteIneligible, maintainers]);
+
+  const projectTeamsByEmail = useMemo(() => {
+    const map = new Map<string, string[]>();
+    [...fossaTeamMembers, ...fossaInviteIneligible, ...fossaInviteCandidates].forEach((person) => {
+      const email = (person.email || "").trim().toLowerCase();
+      if (email && person.teams?.length) {
+        map.set(email, person.teams);
+      }
+    });
+    return map;
+  }, [fossaInviteCandidates, fossaInviteIneligible, fossaTeamMembers]);
+
+  const inviteProjectTeams = useCallback(
+    (invite: FossaInviteSummary) => {
+      const byId = invite.maintainerId ? projectTeamsByMaintainerId.get(invite.maintainerId) : undefined;
+      const teamsForInvite = byId ?? projectTeamsByEmail.get(invite.email.trim().toLowerCase()) ?? [];
+      return teamsForInvite.join(", ");
+    },
+    [projectTeamsByEmail, projectTeamsByMaintainerId]
+  );
 
   const bffBaseUrl = useMemo(() => {
     const raw = process.env.NEXT_PUBLIC_BFF_BASE_URL || "/api";
@@ -768,7 +820,8 @@ export default function ProjectReconciliationCard({
     void loadFossaInvites();
   }, [currentSection, fossaTeamId, loadFossaInvites, projectId]);
   const sendFossaInvites = async () => {
-    if (!projectId || !fossaTeamId || selectedMaintainers.size === 0) {
+    const maintainerIds = Array.from(inviteSelection).filter((id) => visibleEligibleIds.has(id));
+    if (!projectId || !fossaTeamId || maintainerIds.length === 0) {
       return;
     }
     setFossaInviteSending(true);
@@ -778,7 +831,7 @@ export default function ProjectReconciliationCard({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         credentials: "include",
-        body: JSON.stringify({ projectId, maintainerIds: Array.from(selectedMaintainers) }),
+        body: JSON.stringify({ projectId, maintainerIds }),
       });
       if (!response.ok) {
         throw new Error("failed to send invites");
@@ -795,7 +848,7 @@ export default function ProjectReconciliationCard({
       });
       await loadFossaInvites();
       onRefresh?.();
-      clearSelection();
+      setInviteSelection(new Set());
     } catch {
       setFossaInviteError("Unable to send FOSSA invites.");
     } finally {
@@ -965,23 +1018,28 @@ export default function ProjectReconciliationCard({
           {dotProjectMaintainerPullRequest?.status === "unknown" && dotProjectMaintainerPullRequest.warning ? (
             <div className={styles.dotProjectYamlValidation}>{dotProjectMaintainerPullRequest.warning}</div>
           ) : null}
+          {adopted && canEdit ? renderAdoptedNote() : null}
           <DotProjectMaintainerFileViewer
             apiBaseUrl={apiBaseUrl}
             filename={dotProjectMaintainerCacheFilename}
             maintainers={maintainers}
             projectId={projectId}
             canEdit={canEdit}
-            onAddMissingMaintainer={(handle, refLine) => {
-              setDraft({
-                githubHandle: handle,
-                name: "",
-                email: "",
-                company: "",
-                companyMode: "select",
-                refLine,
-              });
-              setModalOpen(true);
-            }}
+            onAddMissingMaintainer={
+              adopted
+                ? undefined
+                : (handle, refLine) => {
+                    setDraft({
+                      githubHandle: handle,
+                      name: "",
+                      email: "",
+                      company: "",
+                      companyMode: "select",
+                      refLine,
+                    });
+                    setModalOpen(true);
+                  }
+            }
             source={dotProjectMaintainerCacheBody}
           />
         </div>
@@ -1136,6 +1194,7 @@ export default function ProjectReconciliationCard({
           </div>
 
           <div className={styles.section}>
+            {adopted && canEdit ? renderAdoptedNote() : null}
             {maintainers.length === 0 ? (
               <div className={styles.empty}>No maintainers found.</div>
             ) : (
@@ -1260,6 +1319,7 @@ export default function ProjectReconciliationCard({
             <h2 className={styles.sectionTitle}>NOT PRESENT ON CNCF DATABASE</h2>
           </div>
           <div className={styles.section}>
+            {adopted && canEdit && refOnlyGitHub.length > 0 ? renderAdoptedNote() : null}
             {refOnlyGitHub.length === 0 ? (
               <div className={styles.empty}>None detected.</div>
             ) : (
@@ -1267,7 +1327,7 @@ export default function ProjectReconciliationCard({
                 {refOnlyGitHub.map((handle) => (
                   <li key={handle} className={styles.listItem}>
                     <div className={styles.listRow}>
-                    {canEdit ? (
+                    {canEdit && !adopted ? (
                       <button
                         className={styles.addButton}
                         type="button"
@@ -1388,6 +1448,7 @@ export default function ProjectReconciliationCard({
                               </button>
                             </th>
                             <th>GitHub</th>
+                            <th>PROJECT TEAM</th>
                             <th>
                               <button
                                 type="button"
@@ -1444,6 +1505,7 @@ export default function ProjectReconciliationCard({
                                     "—"
                                   )}
                                 </td>
+                                <td>{matched ? (member.teams || []).join(", ") : ""}</td>
                                 <td>{emailMissing ? "Email missing" : member.email}</td>
                                 <td>Team Admin</td>
                                 <td>{matched ? "Matched" : "Unmatched"}</td>
@@ -1455,15 +1517,39 @@ export default function ProjectReconciliationCard({
                     </div>
                   )}
                 </div>
-                {eligibleInviteRows.length > 0 ? (
+                {allEligibleInviteRows.length > 0 ? (
                   <div className={styles.tableSection}>
                     <div className={styles.tableHeader}>
                       <h4 className={styles.tableTitle}>ACTIVE MAINTAINERS ELIGABLE FOR INVITATION</h4>
+                      <label className={styles.teamFilterField}>
+                        <span className={styles.teamFilterLabel}>Project team</span>
+                        <select
+                          className={styles.teamFilterInput}
+                          value={inviteTeamFilter}
+                          onChange={(event) => setInviteTeamFilter(event.target.value)}
+                        >
+                          <option value="">All teams</option>
+                          {teamOptions.map((option) => (
+                            <option key={option} value={option}>
+                              {option}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
                     </div>
                     <div className={styles.tableWrap}>
                       <table className={styles.dataTable}>
                         <thead>
                           <tr>
+                            <th className={styles.selectCell}>
+                              <input
+                                type="checkbox"
+                                aria-label="Select all visible"
+                                checked={allVisibleInvitesSelected}
+                                disabled={visibleEligibleIds.size === 0}
+                                onChange={toggleSelectAllVisibleInvites}
+                              />
+                            </th>
                             <th>
                               <button
                                 type="button"
@@ -1473,6 +1559,7 @@ export default function ProjectReconciliationCard({
                                 {sortLabel("Maintainer Name", inviteSort, "name")}
                               </button>
                             </th>
+                            <th>PROJECT TEAM</th>
                             <th>
                               <button
                                 type="button"
@@ -1523,20 +1610,20 @@ export default function ProjectReconciliationCard({
                         <tbody>
                           {eligibleInviteRows.map(({ maintainer, invite, pending, sentAt, checkedAt, error }) => (
                             <tr key={maintainer.id}>
-                              <td>
-                                <label className={styles.tableSelect}>
-                                  <input
-                                    type="checkbox"
-                                    checked={selectedMaintainers.has(maintainer.id)}
-                                    onChange={() => toggleSelected(maintainer.id)}
-                                  />
-                                  <span>
-                                    <Link href={`/maintainers/${maintainer.id}`}>
-                                      {maintainer.name || maintainer.github || "Unknown maintainer"}
-                                    </Link>
-                                  </span>
-                                </label>
+                              <td className={styles.selectCell}>
+                                <input
+                                  type="checkbox"
+                                  aria-label={`Select ${maintainer.name || maintainer.github || "maintainer"}`}
+                                  checked={inviteSelection.has(maintainer.id)}
+                                  onChange={() => toggleInviteSelected(maintainer.id)}
+                                />
                               </td>
+                              <td>
+                                <Link href={`/maintainers/${maintainer.id}`}>
+                                  {maintainer.name || maintainer.github || "Unknown maintainer"}
+                                </Link>
+                              </td>
+                              <td>{(maintainer.teams || []).join(", ")}</td>
                               <td>{maintainer.email || "Email missing"}</td>
                               <td>{pending ? "Yes" : "No"}</td>
                               <td>{formatDateTime(sentAt)}</td>
@@ -1564,11 +1651,11 @@ export default function ProjectReconciliationCard({
                           className={styles.addButton}
                           type="button"
                           onClick={sendFossaInvites}
-                          disabled={fossaInviteSending || selectedMaintainers.size === 0}
+                          disabled={fossaInviteSending || selectedVisibleInviteIds.length === 0}
                         >
                           {fossaInviteSending
                             ? "Sending invites..."
-                            : `Send CNCF FOSSA Invites to ${selectedMaintainers.size} Selected Maintainers`}
+                            : `Send CNCF FOSSA Invites to ${selectedVisibleInviteIds.length} Selected Maintainers`}
                         </button>
                         {fossaInviteSummary ? (
                           <div className={styles.inviteSummary}>
@@ -1620,7 +1707,8 @@ export default function ProjectReconciliationCard({
                       <thead>
                         <tr>
                           <th>Maintainer Email</th>
-                          <th>Team</th>
+                          <th>FOSSA TEAM</th>
+                          <th>PROJECT TEAM</th>
                           <th>Status</th>
                           <th>Invite sent on</th>
                           <th>Estimated time of expiry</th>
@@ -1631,13 +1719,13 @@ export default function ProjectReconciliationCard({
                       <tbody>
                         {fossaInviteStatus === "loading" ? (
                           <tr>
-                            <td colSpan={7} className={styles.tableEmpty}>
+                            <td colSpan={8} className={styles.tableEmpty}>
                               Loading invites…
                             </td>
                           </tr>
                         ) : pendingInvites.length === 0 ? (
                           <tr>
-                            <td colSpan={7} className={styles.tableEmpty}>
+                            <td colSpan={8} className={styles.tableEmpty}>
                               No pending FOSSA invites.
                             </td>
                           </tr>
@@ -1652,6 +1740,7 @@ export default function ProjectReconciliationCard({
                               <tr key={invite.id}>
                                 <td>{invite.email}</td>
                                 <td>{invite.fossaTeamName || "FOSSA"}</td>
+                                <td>{inviteProjectTeams(invite)}</td>
                                 <td>{inviteStatusLabel(invite)}</td>
                                 <td>{formatDateTime(sentAt)}</td>
                                 <td>{formatDateTime(expiry)}</td>
@@ -1709,6 +1798,7 @@ export default function ProjectReconciliationCard({
                           <tr>
                             <th>Maintainer Name</th>
                             <th>GitHub</th>
+                            <th>PROJECT TEAM</th>
                             <th>CNCF Registered Email</th>
                             <th>Reason</th>
                           </tr>
@@ -1722,6 +1812,7 @@ export default function ProjectReconciliationCard({
                                 </Link>
                               </td>
                               <td>{maintainer.github || "GitHub missing"}</td>
+                              <td>{(maintainer.teams || []).join(", ")}</td>
                               <td>{maintainer.email || "Email missing"}</td>
                               <td>{maintainer.reason}</td>
                             </tr>

@@ -1,6 +1,7 @@
 package db
 
 import (
+	"errors"
 	"maintainerd/model"
 	"testing"
 	"time"
@@ -19,14 +20,14 @@ func setupTestDB(t *testing.T) *gorm.DB {
 	})
 	require.NoError(t, err)
 
-	require.NoError(t, db.SetupJoinTable(&model.Maintainer{}, "Projects", &model.MaintainerProject{}))
-	require.NoError(t, db.SetupJoinTable(&model.Project{}, "Maintainers", &model.MaintainerProject{}))
+	require.NoError(t, db.SetupJoinTable(&model.ProjectTeam{}, "Maintainers", &model.ProjectTeamMaintainer{}))
 
 	err = db.AutoMigrate(
 		&model.Company{},
 		&model.Project{},
 		&model.Maintainer{},
-		&model.MaintainerProject{},
+		&model.ProjectTeam{},
+		&model.ProjectTeamMaintainer{},
 		&model.DotProjectSyncState{},
 		&model.MaintainerIdentityObservation{},
 		&model.AuditLog{},
@@ -56,38 +57,38 @@ func seedTestData(t *testing.T, db *gorm.DB) (company model.Company, project1, p
 
 	// Create maintainers
 	maintainer1 = model.Maintainer{
-		Name:             "Alice Developer",
-		Email:            "alice@example.com",
-		GitHubAccount:    "alice",
-		MaintainerStatus: model.ActiveMaintainer,
-		CompanyID:        &company.ID,
+		Name:          "Alice Developer",
+		Email:         "alice@example.com",
+		GitHubAccount: "alice",
+		CompanyID:     &company.ID,
 	}
 	require.NoError(t, db.Create(&maintainer1).Error)
 
 	maintainer2 = model.Maintainer{
-		Name:             "Bob Engineer",
-		Email:            "bob@example.com",
-		GitHubAccount:    "bob",
-		MaintainerStatus: model.ActiveMaintainer,
-		CompanyID:        &company.ID,
+		Name:          "Bob Engineer",
+		Email:         "bob@example.com",
+		GitHubAccount: "bob",
+		CompanyID:     &company.ID,
 	}
 	require.NoError(t, db.Create(&maintainer2).Error)
 
 	maintainer3 = model.Maintainer{
-		Name:             "Charlie Contributor",
-		Email:            "charlie@example.com",
-		GitHubAccount:    "charlie",
-		MaintainerStatus: model.EmeritusMaintainer,
-		CompanyID:        &company.ID,
+		Name:          "Charlie Contributor",
+		Email:         "charlie@example.com",
+		GitHubAccount: "charlie",
+		CompanyID:     &company.ID,
 	}
 	require.NoError(t, db.Create(&maintainer3).Error)
 
-	// Associate maintainers with projects
+	// Associate maintainers with projects through their legacy teams
+	store := NewSQLStore(db)
 	// project1 has maintainer1 and maintainer2
-	require.NoError(t, db.Model(&project1).Association("Maintainers").Append(&maintainer1, &maintainer2))
+	require.NoError(t, store.AddLegacyTeamMember(project1.ID, maintainer1.ID))
+	require.NoError(t, store.AddLegacyTeamMember(project1.ID, maintainer2.ID))
 
 	// project2 has maintainer2 and maintainer3
-	require.NoError(t, db.Model(&project2).Association("Maintainers").Append(&maintainer2, &maintainer3))
+	require.NoError(t, store.AddLegacyTeamMember(project2.ID, maintainer2.ID))
+	require.NoError(t, store.AddLegacyTeamMember(project2.ID, maintainer3.ID))
 
 	return
 }
@@ -103,7 +104,7 @@ func TestUpsertMaintainerWithIdentity_SetsLFXUserID(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, maintainer)
 	assert.True(t, created)
-	assert.True(t, linked)
+	assert.False(t, linked, "upserting no longer links the maintainer to the project")
 	assert.Equal(t, "003-test", maintainer.LFXUserID)
 	assert.Equal(t, "GITHUB_EMAIL_MISSING", maintainer.GitHubEmail)
 	require.NotNil(t, maintainer.CompanyID)
@@ -128,7 +129,7 @@ func TestUpsertMaintainerWithIdentity_IgnoresBlankCompany(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, maintainer)
 	assert.True(t, created)
-	assert.True(t, linked)
+	assert.False(t, linked, "upserting no longer links the maintainer to the project")
 	assert.Nil(t, maintainer.CompanyID)
 
 	var companyCount int64
@@ -199,71 +200,6 @@ func TestGetMaintainersByProject(t *testing.T) {
 		// Projects field should NOT be populated (not preloaded)
 		assert.Empty(t, m.Projects)
 	})
-}
-
-func TestUpdateMaintainerProjectStatus_IsolatedPerProject(t *testing.T) {
-	db := setupTestDB(t)
-	_, project1, project2, _, maintainer2, _ := seedTestData(t, db)
-	store := NewSQLStore(db)
-
-	// maintainer2 belongs to both project1 and project2. Setting their status on
-	// project1 alone must not change their status on project2.
-	require.NoError(t, store.UpdateMaintainerProjectStatus(maintainer2.ID, project1.ID, model.EmeritusMaintainer))
-
-	statusOnProject1, err := store.GetMaintainerProjectStatus(maintainer2.ID, project1.ID)
-	require.NoError(t, err)
-	assert.Equal(t, model.EmeritusMaintainer, statusOnProject1)
-
-	statusOnProject2, err := store.GetMaintainerProjectStatus(maintainer2.ID, project2.ID)
-	require.NoError(t, err)
-	assert.Equal(t, model.ActiveMaintainer, statusOnProject2)
-}
-
-func TestUpdateMaintainersProjectStatus_IsolatedPerProject(t *testing.T) {
-	db := setupTestDB(t)
-	_, project1, project2, maintainer1, maintainer2, _ := seedTestData(t, db)
-	store := NewSQLStore(db)
-
-	require.NoError(t, store.UpdateMaintainersProjectStatus([]uint{maintainer1.ID, maintainer2.ID}, project1.ID, model.RetiredMaintainer))
-
-	statuses, err := store.ListMaintainerProjectStatuses(project1.ID)
-	require.NoError(t, err)
-	assert.Equal(t, model.RetiredMaintainer, statuses[maintainer1.ID])
-	assert.Equal(t, model.RetiredMaintainer, statuses[maintainer2.ID])
-
-	statusOnProject2, err := store.GetMaintainerProjectStatus(maintainer2.ID, project2.ID)
-	require.NoError(t, err)
-	assert.Equal(t, model.ActiveMaintainer, statusOnProject2)
-}
-
-func TestListMaintainersActiveOnAnyProject(t *testing.T) {
-	db := setupTestDB(t)
-	_, project1, _, maintainer1, maintainer2, maintainer3 := seedTestData(t, db)
-	store := NewSQLStore(db)
-
-	// maintainer1 is only on project1; archive them there, leaving no active projects.
-	require.NoError(t, store.UpdateMaintainerProjectStatus(maintainer1.ID, project1.ID, model.ArchivedMaintainer))
-
-	active, err := store.ListMaintainersActiveOnAnyProject([]uint{maintainer1.ID, maintainer2.ID, maintainer3.ID})
-	require.NoError(t, err)
-	assert.False(t, active[maintainer1.ID])
-	assert.True(t, active[maintainer2.ID])
-	// maintainer3 is Active by DB default on project2 even though the deprecated
-	// global field was seeded as Emeritus.
-	assert.True(t, active[maintainer3.ID])
-}
-
-func TestGetMaintainerProjectStatuses(t *testing.T) {
-	db := setupTestDB(t)
-	_, project1, project2, _, maintainer2, _ := seedTestData(t, db)
-	store := NewSQLStore(db)
-
-	require.NoError(t, store.UpdateMaintainerProjectStatus(maintainer2.ID, project1.ID, model.EmeritusMaintainer))
-
-	statuses, err := store.GetMaintainerProjectStatuses(maintainer2.ID)
-	require.NoError(t, err)
-	assert.Equal(t, model.EmeritusMaintainer, statuses[project1.ID])
-	assert.Equal(t, model.ActiveMaintainer, statuses[project2.ID])
 }
 
 func TestDotProjectSyncState(t *testing.T) {
@@ -401,13 +337,9 @@ func TestGetProjectsUsingService(t *testing.T) {
 		RemoteTeamID: 456,
 	}).Error)
 
-	maintainer := model.Maintainer{Name: "Riley Maintainer", Email: "riley@example.com", MaintainerStatus: model.ActiveMaintainer}
+	maintainer := model.Maintainer{Name: "Riley Maintainer", Email: "riley@example.com"}
 	require.NoError(t, db.Create(&maintainer).Error)
-	require.NoError(t, db.Create(&model.MaintainerProject{
-		MaintainerID: maintainer.ID,
-		ProjectID:    onboarded.ID,
-		Status:       model.ActiveMaintainer,
-	}).Error)
+	require.NoError(t, store.AddLegacyTeamMember(onboarded.ID, maintainer.ID))
 
 	projects, err := store.GetProjectsUsingService(service.ID)
 	require.NoError(t, err)
@@ -471,10 +403,9 @@ func TestUpsertMaintainer_FillsMissingFields(t *testing.T) {
 
 	// Existing maintainer with missing name and GitHub account.
 	existing := model.Maintainer{
-		Name:             "",
-		Email:            "adrian@example.com",
-		GitHubAccount:    "GITHUB_MISSING",
-		MaintainerStatus: model.ActiveMaintainer,
+		Name:          "",
+		Email:         "adrian@example.com",
+		GitHubAccount: "GITHUB_MISSING",
 	}
 	require.NoError(t, db.Create(&existing).Error)
 
@@ -492,10 +423,10 @@ func TestUpsertMaintainer_FillsMissingFields(t *testing.T) {
 	assert.NotEqual(t, uint(0), *refreshed.CompanyID)
 
 	var count int64
-	require.NoError(t, db.Model(&model.MaintainerProject{}).
-		Where("maintainer_id = ? AND project_id = ?", existing.ID, project.ID).
+	require.NoError(t, db.Model(&model.ProjectTeamMaintainer{}).
+		Where("maintainer_id = ?", existing.ID).
 		Count(&count).Error)
-	assert.Equal(t, int64(1), count)
+	assert.Equal(t, int64(0), count, "upserting no longer links the maintainer to the project")
 }
 
 func TestUpsertRemoteUser(t *testing.T) {
@@ -541,10 +472,9 @@ func TestUpsertRemoteUserTeam(t *testing.T) {
 	project := model.Project{Name: "kubernetes", Maturity: model.Sandbox}
 	require.NoError(t, db.Create(&project).Error)
 	maintainer := model.Maintainer{
-		Name:             "Alice Developer",
-		Email:            "alice@example.com",
-		GitHubAccount:    "alice",
-		MaintainerStatus: model.ActiveMaintainer,
+		Name:          "Alice Developer",
+		Email:         "alice@example.com",
+		GitHubAccount: "alice",
 	}
 	require.NoError(t, db.Create(&maintainer).Error)
 
@@ -834,4 +764,517 @@ func TestRetireStaleMaintainerIdentityObservationsWithEmptyKeepListRetiresEveryt
 	deleted, err := store.RetireStaleMaintainerIdentityObservations("lfx", &projectID, "github:example-handle", nil, now)
 	require.NoError(t, err)
 	assert.Equal(t, int64(2), deleted, "an empty keep list (the lookup found no profiles) must retire every prior profile row")
+}
+
+// teamMemberIDs returns the IDs of the team's maintainers.
+func teamMemberIDs(team model.ProjectTeam) []uint {
+	ids := make([]uint, 0, len(team.Maintainers))
+	for _, m := range team.Maintainers {
+		ids = append(ids, m.ID)
+	}
+	return ids
+}
+
+func TestProjectStandings_ActiveOnManagedTeamEmeritusOnUnmanagedOnly(t *testing.T) {
+	db := setupTestDB(t)
+	_, _, project2, maintainer1, maintainer2, maintainer3 := seedTestData(t, db)
+	store := NewSQLStore(db)
+
+	noTeam := model.Maintainer{Name: "Dana Nobody", Email: "dana@example.com", GitHubAccount: "dana"}
+	require.NoError(t, db.Create(&noTeam).Error)
+	retired := model.Maintainer{Name: "Erin Retired", Email: "erin@example.com", GitHubAccount: "erin"}
+	require.NoError(t, db.Create(&retired).Error)
+
+	envoy := model.Project{Name: "envoy", Maturity: model.Graduated}
+	require.NoError(t, db.Create(&envoy).Error)
+
+	managed, unmanaged := true, false
+	require.NoError(t, store.ReplaceDotProjectTeams(nil, envoy.ID, []TeamWithMemberIDs{
+		{Name: "core", Managed: nil, MemberIDs: []uint{maintainer1.ID}},
+		{Name: "reviewers", Managed: &managed, MemberIDs: []uint{maintainer2.ID}},
+		{Name: "emeritus", Managed: &unmanaged, MemberIDs: []uint{maintainer2.ID, maintainer3.ID, retired.ID}},
+	}))
+
+	t.Run("project standings by maintainer", func(t *testing.T) {
+		standings, err := store.ProjectStandings(envoy.ID)
+		require.NoError(t, err)
+		assert.Equal(t, map[uint]model.Standing{
+			maintainer1.ID: model.StandingActive,   // managed via nil Managed
+			maintainer2.ID: model.StandingActive,   // managed via explicit true, also on an unmanaged team
+			maintainer3.ID: model.StandingEmeritus, // only on an unmanaged team of this project
+			retired.ID:     model.StandingEmeritus,
+		}, standings)
+		assert.NotContains(t, standings, noTeam.ID)
+	})
+
+	t.Run("maintainer standings by project", func(t *testing.T) {
+		standings, err := store.MaintainerStandings(maintainer3.ID)
+		require.NoError(t, err)
+		assert.Equal(t, map[uint]model.Standing{
+			project2.ID: model.StandingActive, // legacy maintainer-d team is managed
+			envoy.ID:    model.StandingEmeritus,
+		}, standings)
+
+		standings, err = store.MaintainerStandings(retired.ID)
+		require.NoError(t, err)
+		assert.Equal(t, map[uint]model.Standing{envoy.ID: model.StandingEmeritus}, standings)
+
+		standings, err = store.MaintainerStandings(noTeam.ID)
+		require.NoError(t, err)
+		assert.Empty(t, standings)
+	})
+
+	t.Run("active on any project only when on a managed team somewhere", func(t *testing.T) {
+		active, err := store.ListMaintainersActiveOnAnyProject([]uint{maintainer1.ID, maintainer3.ID, noTeam.ID, retired.ID})
+		require.NoError(t, err)
+		assert.Equal(t, map[uint]bool{maintainer1.ID: true, maintainer3.ID: true}, active)
+		assert.False(t, active[retired.ID], "someone only on unmanaged teams is not active anywhere")
+		assert.False(t, active[noTeam.ID])
+
+		active, err = store.ListMaintainersActiveOnAnyProject(nil)
+		require.NoError(t, err)
+		assert.Empty(t, active)
+	})
+}
+
+func TestReplaceDotProjectTeams_SyncsTeamsMembersAndKeepsJoinDate(t *testing.T) {
+	db := setupTestDB(t)
+	_, project1, project2, maintainer1, maintainer2, maintainer3 := seedTestData(t, db)
+	store := NewSQLStore(db)
+
+	newcomer := model.Maintainer{Name: "Dana Newcomer", Email: "dana@example.com", GitHubAccount: "dana"}
+	require.NoError(t, db.Create(&newcomer).Error)
+
+	// project1 starts with the legacy team seeded through AddLegacyTeamMember.
+	adopted, err := store.IsProjectAdopted(project1.ID)
+	require.NoError(t, err)
+	assert.False(t, adopted)
+	teams, err := store.ListProjectTeams(project1.ID)
+	require.NoError(t, err)
+	require.Len(t, teams, 1)
+	assert.Equal(t, model.LegacyTeamName, teams[0].Name)
+	assert.Equal(t, model.TeamSourceMaintainerD, teams[0].Source)
+	legacyTeamID := teams[0].ID
+
+	managed := true
+	require.NoError(t, store.ReplaceDotProjectTeams(nil, project1.ID, []TeamWithMemberIDs{
+		{Name: "core", MemberIDs: []uint{maintainer1.ID, maintainer2.ID}},
+		{Name: "reviewers", Managed: &managed, MemberIDs: []uint{maintainer3.ID}},
+	}))
+
+	adopted, err = store.IsProjectAdopted(project1.ID)
+	require.NoError(t, err)
+	assert.True(t, adopted)
+
+	teams, err = store.ListProjectTeams(project1.ID)
+	require.NoError(t, err)
+	require.Len(t, teams, 2, "the legacy team is removed on first replace")
+	assert.Equal(t, "core", teams[0].Name)
+	assert.Equal(t, model.TeamSourceDotProject, teams[0].Source)
+	assert.Nil(t, teams[0].Managed)
+	assert.ElementsMatch(t, []uint{maintainer1.ID, maintainer2.ID}, teamMemberIDs(teams[0]))
+	assert.Equal(t, "reviewers", teams[1].Name)
+	assert.Equal(t, model.TeamSourceDotProject, teams[1].Source)
+	require.NotNil(t, teams[1].Managed)
+	assert.True(t, *teams[1].Managed)
+	assert.ElementsMatch(t, []uint{maintainer3.ID}, teamMemberIDs(teams[1]))
+	coreID, reviewersID := teams[0].ID, teams[1].ID
+
+	var count int64
+	require.NoError(t, db.Unscoped().Model(&model.ProjectTeam{}).Where("id = ?", legacyTeamID).Count(&count).Error)
+	assert.Zero(t, count, "legacy team is hard-deleted")
+	require.NoError(t, db.Model(&model.ProjectTeamMaintainer{}).Where("project_team_id = ?", legacyTeamID).Count(&count).Error)
+	assert.Zero(t, count, "legacy team memberships are deleted")
+
+	// Another project's legacy team is untouched.
+	adopted, err = store.IsProjectAdopted(project2.ID)
+	require.NoError(t, err)
+	assert.False(t, adopted)
+	otherTeams, err := store.ListProjectTeams(project2.ID)
+	require.NoError(t, err)
+	require.Len(t, otherTeams, 1)
+	assert.Equal(t, model.LegacyTeamName, otherTeams[0].Name)
+	assert.ElementsMatch(t, []uint{maintainer2.ID, maintainer3.ID}, teamMemberIDs(otherTeams[0]))
+
+	// Backdate maintainer1's membership so a preserved join date is observable.
+	oldJoinedAt := time.Date(2020, 1, 2, 3, 4, 5, 0, time.UTC)
+	require.NoError(t, db.Model(&model.ProjectTeamMaintainer{}).
+		Where("project_team_id = ? AND maintainer_id = ?", coreID, maintainer1.ID).
+		Update("joined_at", oldJoinedAt).Error)
+
+	unmanaged := false
+	require.NoError(t, store.ReplaceDotProjectTeams(nil, project1.ID, []TeamWithMemberIDs{
+		{Name: "core", Managed: &unmanaged, MemberIDs: []uint{maintainer1.ID, newcomer.ID}},
+	}))
+
+	teams, err = store.ListProjectTeams(project1.ID)
+	require.NoError(t, err)
+	require.Len(t, teams, 1, "the dropped team is removed")
+	assert.Equal(t, coreID, teams[0].ID, "an existing team is updated in place by name")
+	require.NotNil(t, teams[0].Managed)
+	assert.False(t, *teams[0].Managed, "the managed flag is updated on an existing team")
+	assert.ElementsMatch(t, []uint{maintainer1.ID, newcomer.ID}, teamMemberIDs(teams[0]))
+
+	require.NoError(t, db.Unscoped().Model(&model.ProjectTeam{}).Where("id = ?", reviewersID).Count(&count).Error)
+	assert.Zero(t, count, "dropped team is hard-deleted")
+	require.NoError(t, db.Model(&model.ProjectTeamMaintainer{}).Where("project_team_id = ?", reviewersID).Count(&count).Error)
+	assert.Zero(t, count, "dropped team memberships are deleted")
+
+	var kept model.ProjectTeamMaintainer
+	require.NoError(t, db.Where("project_team_id = ? AND maintainer_id = ?", coreID, maintainer1.ID).First(&kept).Error)
+	assert.True(t, oldJoinedAt.Equal(kept.JoinedAt), "a staying member keeps the original join date, got %s", kept.JoinedAt)
+
+	var added model.ProjectTeamMaintainer
+	require.NoError(t, db.Where("project_team_id = ? AND maintainer_id = ?", coreID, newcomer.ID).First(&added).Error)
+	assert.True(t, added.JoinedAt.After(oldJoinedAt))
+
+	// Clearing the flag back to nil (managed) is stored as NULL.
+	require.NoError(t, store.ReplaceDotProjectTeams(nil, project1.ID, []TeamWithMemberIDs{
+		{Name: "core", Managed: nil, MemberIDs: []uint{maintainer1.ID, newcomer.ID}},
+	}))
+	teams, err = store.ListProjectTeams(project1.ID)
+	require.NoError(t, err)
+	require.Len(t, teams, 1)
+	assert.Nil(t, teams[0].Managed)
+}
+
+func TestLegacyTeamMember_RefusedOnAdoptedProject(t *testing.T) {
+	db := setupTestDB(t)
+	_, project1, _, maintainer1, maintainer2, maintainer3 := seedTestData(t, db)
+	store := NewSQLStore(db)
+
+	t.Run("unadopted project: add is idempotent and remove removes", func(t *testing.T) {
+		require.NoError(t, store.AddLegacyTeamMember(project1.ID, maintainer1.ID))
+
+		teams, err := store.ListProjectTeams(project1.ID)
+		require.NoError(t, err)
+		require.Len(t, teams, 1, "adding again does not create a second legacy team")
+		assert.ElementsMatch(t, []uint{maintainer1.ID, maintainer2.ID}, teamMemberIDs(teams[0]))
+
+		require.NoError(t, store.RemoveLegacyTeamMember(project1.ID, maintainer2.ID))
+		standings, err := store.ProjectStandings(project1.ID)
+		require.NoError(t, err)
+		assert.Equal(t, map[uint]model.Standing{maintainer1.ID: model.StandingActive}, standings)
+	})
+
+	t.Run("unknown project is not found", func(t *testing.T) {
+		err := store.AddLegacyTeamMember(99999, maintainer1.ID)
+		assert.True(t, errors.Is(err, ErrProjectNotFound), "got %v", err)
+	})
+
+	t.Run("adopted project refuses legacy writes", func(t *testing.T) {
+		require.NoError(t, store.ReplaceDotProjectTeams(nil, project1.ID, []TeamWithMemberIDs{
+			{Name: "core", MemberIDs: []uint{maintainer1.ID}},
+		}))
+
+		err := store.AddLegacyTeamMember(project1.ID, maintainer3.ID)
+		assert.True(t, errors.Is(err, ErrProjectAdopted), "got %v", err)
+		err = store.RemoveLegacyTeamMember(project1.ID, maintainer1.ID)
+		assert.True(t, errors.Is(err, ErrProjectAdopted), "got %v", err)
+
+		teams, err := store.ListProjectTeams(project1.ID)
+		require.NoError(t, err)
+		require.Len(t, teams, 1)
+		assert.Equal(t, "core", teams[0].Name)
+		assert.Equal(t, model.TeamSourceDotProject, teams[0].Source)
+		assert.ElementsMatch(t, []uint{maintainer1.ID}, teamMemberIDs(teams[0]))
+	})
+}
+
+func TestLoadProjectMaintainers_DistinctAcrossTeams(t *testing.T) {
+	db := setupTestDB(t)
+	_, project1, project2, maintainer1, maintainer2, maintainer3 := seedTestData(t, db)
+	store := NewSQLStore(db)
+
+	envoy := model.Project{Name: "envoy", Maturity: model.Graduated}
+	require.NoError(t, db.Create(&envoy).Error)
+	empty := model.Project{Name: "empty-project", Maturity: model.Sandbox}
+	require.NoError(t, db.Create(&empty).Error)
+
+	unmanaged := false
+	require.NoError(t, store.ReplaceDotProjectTeams(nil, envoy.ID, []TeamWithMemberIDs{
+		{Name: "core", MemberIDs: []uint{maintainer1.ID, maintainer2.ID}},
+		{Name: "emeritus", Managed: &unmanaged, MemberIDs: []uint{maintainer1.ID}},
+	}))
+
+	projects := []*model.Project{&project1, &project2, &envoy, &empty}
+	require.NoError(t, store.LoadProjectMaintainers(projects))
+
+	ids := func(ms []model.Maintainer) []uint {
+		out := make([]uint, 0, len(ms))
+		for _, m := range ms {
+			out = append(out, m.ID)
+		}
+		return out
+	}
+	assert.Equal(t, []uint{maintainer1.ID, maintainer2.ID}, ids(project1.Maintainers))
+	assert.Equal(t, []uint{maintainer2.ID, maintainer3.ID}, ids(project2.Maintainers))
+	assert.Equal(t, []uint{maintainer1.ID, maintainer2.ID}, ids(envoy.Maintainers), "someone on two teams appears once")
+	require.NotNil(t, empty.Maintainers)
+	assert.Empty(t, empty.Maintainers)
+
+	require.NotEmpty(t, envoy.Maintainers)
+	assert.Equal(t, "Test Company", envoy.Maintainers[0].Company.Name, "Company is preloaded")
+}
+
+func TestLoadMaintainerProjects_DistinctProjects(t *testing.T) {
+	db := setupTestDB(t)
+	_, _, _, maintainer1, maintainer2, _ := seedTestData(t, db)
+	store := NewSQLStore(db)
+
+	noTeam := model.Maintainer{Name: "Dana Nobody", Email: "dana@example.com", GitHubAccount: "dana"}
+	require.NoError(t, db.Create(&noTeam).Error)
+
+	envoy := model.Project{Name: "envoy", Maturity: model.Graduated}
+	require.NoError(t, db.Create(&envoy).Error)
+	unmanaged := false
+	require.NoError(t, store.ReplaceDotProjectTeams(nil, envoy.ID, []TeamWithMemberIDs{
+		{Name: "core", MemberIDs: []uint{maintainer1.ID}},
+		{Name: "emeritus", Managed: &unmanaged, MemberIDs: []uint{maintainer1.ID}},
+	}))
+
+	maintainers := []*model.Maintainer{&maintainer1, &maintainer2, &noTeam}
+	require.NoError(t, store.LoadMaintainerProjects(maintainers))
+
+	names := func(ps []model.Project) []string {
+		out := make([]string, 0, len(ps))
+		for _, p := range ps {
+			out = append(out, p.Name)
+		}
+		return out
+	}
+	assert.Equal(t, []string{"envoy", "kubernetes"}, names(maintainer1.Projects), "a project with two of the maintainer's teams appears once")
+	assert.Equal(t, []string{"kubernetes", "prometheus"}, names(maintainer2.Projects))
+	require.NotNil(t, noTeam.Projects)
+	assert.Empty(t, noTeam.Projects)
+}
+
+func teamsByName(teams []model.ProjectTeam) map[string]model.ProjectTeam {
+	byName := make(map[string]model.ProjectTeam, len(teams))
+	for _, team := range teams {
+		byName[team.Name] = team
+	}
+	return byName
+}
+
+func TestPersistDotProjectSync_ReconcilesTeamsWithStateAndCount(t *testing.T) {
+	db := setupTestDB(t)
+	_, project1, _, maintainer1, maintainer2, maintainer3 := seedTestData(t, db)
+	store := NewSQLStore(db)
+
+	formerLead := model.Maintainer{Name: "Erin Former", Email: "EMAIL_MISSING", GitHubAccount: "former-lead"}
+	require.NoError(t, db.Create(&formerLead).Error)
+
+	now := time.Date(2026, 11, 1, 9, 0, 0, 0, time.UTC)
+	count := uint(3)
+	managed, unmanaged := true, false
+	patch := model.Project{
+		DotProjectLastSyncedAt:    &now,
+		DotProjectAdoptionStatus:  "adopted",
+		DotProjectMaintainerCount: &count,
+	}
+	state := &model.DotProjectSyncState{ProjectID: project1.ID, RepoExists: true, MaintainersFileExists: true, LastCheckedAt: &now}
+	teams := []TeamWithMemberIDs{
+		{Name: "maintainers", Managed: nil, MemberIDs: []uint{maintainer1.ID, maintainer2.ID}},
+		{Name: "reviewers", Managed: &managed, MemberIDs: []uint{maintainer3.ID}},
+		{Name: "emeritus", Managed: &unmanaged, MemberIDs: []uint{formerLead.ID}},
+	}
+
+	require.NoError(t, store.PersistDotProjectSync(project1.ID, patch, state, &teams))
+
+	reloadedState, err := store.GetDotProjectSyncState(project1.ID)
+	require.NoError(t, err)
+	require.NotNil(t, reloadedState)
+	assert.True(t, reloadedState.MaintainersFileExists)
+	assert.Nil(t, reloadedState.ParseError)
+
+	var reloaded model.Project
+	require.NoError(t, db.First(&reloaded, project1.ID).Error)
+	require.NotNil(t, reloaded.DotProjectMaintainerCount)
+	assert.Equal(t, uint(3), *reloaded.DotProjectMaintainerCount)
+	assert.Equal(t, "adopted", reloaded.DotProjectAdoptionStatus)
+
+	stored, err := store.ListProjectTeams(project1.ID)
+	require.NoError(t, err)
+	require.Len(t, stored, 3, "the legacy maintainer-d team is replaced by the file's teams")
+	byName := teamsByName(stored)
+
+	require.Contains(t, byName, "maintainers")
+	assert.Equal(t, model.TeamSourceDotProject, byName["maintainers"].Source)
+	assert.Nil(t, byName["maintainers"].Managed)
+	assert.ElementsMatch(t, []uint{maintainer1.ID, maintainer2.ID}, teamMemberIDs(byName["maintainers"]))
+
+	require.Contains(t, byName, "reviewers")
+	require.NotNil(t, byName["reviewers"].Managed)
+	assert.True(t, *byName["reviewers"].Managed)
+	assert.ElementsMatch(t, []uint{maintainer3.ID}, teamMemberIDs(byName["reviewers"]))
+
+	require.Contains(t, byName, "emeritus")
+	require.NotNil(t, byName["emeritus"].Managed)
+	assert.False(t, *byName["emeritus"].Managed)
+	assert.ElementsMatch(t, []uint{formerLead.ID}, teamMemberIDs(byName["emeritus"]),
+		"an unmanaged-only member appears under the unmanaged team")
+
+	standings, err := store.ProjectStandings(project1.ID)
+	require.NoError(t, err)
+	assert.Equal(t, map[uint]model.Standing{
+		maintainer1.ID: model.StandingActive,
+		maintainer2.ID: model.StandingActive,
+		maintainer3.ID: model.StandingActive,
+		formerLead.ID:  model.StandingEmeritus,
+	}, standings)
+}
+
+func TestPersistDotProjectSync_SecondSyncRemovesDroppedMemberAndTeam(t *testing.T) {
+	db := setupTestDB(t)
+	_, project1, _, maintainer1, maintainer2, maintainer3 := seedTestData(t, db)
+	store := NewSQLStore(db)
+
+	now := time.Date(2026, 11, 1, 9, 0, 0, 0, time.UTC)
+	unmanaged := false
+	patch := model.Project{DotProjectLastSyncedAt: &now, DotProjectAdoptionStatus: "adopted"}
+	first := []TeamWithMemberIDs{
+		{Name: "maintainers", MemberIDs: []uint{maintainer1.ID, maintainer2.ID}},
+		{Name: "emeritus", Managed: &unmanaged, MemberIDs: []uint{maintainer3.ID}},
+	}
+	require.NoError(t, store.PersistDotProjectSync(project1.ID, patch,
+		&model.DotProjectSyncState{ProjectID: project1.ID, LastCheckedAt: &now}, &first))
+
+	standings, err := store.ProjectStandings(project1.ID)
+	require.NoError(t, err)
+	require.Contains(t, standings, maintainer2.ID)
+	require.Contains(t, standings, maintainer3.ID)
+
+	// The file drops bob from the maintainers team and the emeritus team
+	// altogether.
+	later := now.Add(time.Hour)
+	patch.DotProjectLastSyncedAt = &later
+	second := []TeamWithMemberIDs{
+		{Name: "maintainers", MemberIDs: []uint{maintainer1.ID}},
+	}
+	require.NoError(t, store.PersistDotProjectSync(project1.ID, patch,
+		&model.DotProjectSyncState{ProjectID: project1.ID, LastCheckedAt: &later}, &second))
+
+	stored, err := store.ListProjectTeams(project1.ID)
+	require.NoError(t, err)
+	require.Len(t, stored, 1, "a team dropped from the file is removed")
+	assert.Equal(t, "maintainers", stored[0].Name)
+	assert.Equal(t, []uint{maintainer1.ID}, teamMemberIDs(stored[0]), "a member dropped from the file is removed")
+
+	standings, err = store.ProjectStandings(project1.ID)
+	require.NoError(t, err)
+	assert.Equal(t, map[uint]model.Standing{maintainer1.ID: model.StandingActive}, standings)
+	assert.NotContains(t, standings, maintainer2.ID, "someone on no team of the project has no standing on it")
+	assert.NotContains(t, standings, maintainer3.ID)
+}
+
+func TestPersistDotProjectSync_NilTeamsLeavesStoredTeamsUnchanged(t *testing.T) {
+	db := setupTestDB(t)
+	_, project1, _, maintainer1, maintainer2, maintainer3 := seedTestData(t, db)
+	store := NewSQLStore(db)
+
+	now := time.Date(2026, 11, 1, 9, 0, 0, 0, time.UTC)
+	unmanaged := false
+	patch := model.Project{DotProjectLastSyncedAt: &now, DotProjectAdoptionStatus: "adopted"}
+	teams := []TeamWithMemberIDs{
+		{Name: "maintainers", MemberIDs: []uint{maintainer1.ID, maintainer2.ID}},
+		{Name: "emeritus", Managed: &unmanaged, MemberIDs: []uint{maintainer3.ID}},
+	}
+	require.NoError(t, store.PersistDotProjectSync(project1.ID, patch,
+		&model.DotProjectSyncState{ProjectID: project1.ID, LastCheckedAt: &now}, &teams))
+
+	before, err := store.ListProjectTeams(project1.ID)
+	require.NoError(t, err)
+	require.Len(t, before, 2)
+
+	// The file is now malformed: the state records the parse error and the
+	// teams argument is nil.
+	later := now.Add(time.Hour)
+	parseErr := "maintainers.yaml: yaml: line 3: did not find expected key"
+	patch.DotProjectLastSyncedAt = &later
+	patch.DotProjectAdoptionStatus = "partial"
+	require.NoError(t, store.PersistDotProjectSync(project1.ID, patch,
+		&model.DotProjectSyncState{ProjectID: project1.ID, LastCheckedAt: &later, ParseError: &parseErr}, nil))
+
+	reloadedState, err := store.GetDotProjectSyncState(project1.ID)
+	require.NoError(t, err)
+	require.NotNil(t, reloadedState)
+	require.NotNil(t, reloadedState.ParseError)
+	assert.Equal(t, parseErr, *reloadedState.ParseError)
+
+	after, err := store.ListProjectTeams(project1.ID)
+	require.NoError(t, err)
+	require.Len(t, after, 2)
+	afterByName := teamsByName(after)
+	for _, team := range before {
+		got, ok := afterByName[team.Name]
+		require.True(t, ok, "team %q must survive a nil-teams persist", team.Name)
+		assert.Equal(t, team.ID, got.ID)
+		assert.Equal(t, team.Managed, got.Managed)
+		assert.ElementsMatch(t, teamMemberIDs(team), teamMemberIDs(got))
+	}
+}
+
+func TestListMaintainerTeams_LiveTeamsAcrossProjects(t *testing.T) {
+	db := setupTestDB(t)
+	_, project1, project2, maintainer1, maintainer2, _ := seedTestData(t, db)
+	store := NewSQLStore(db)
+
+	envoy := model.Project{Name: "envoy", Maturity: model.Graduated}
+	require.NoError(t, db.Create(&envoy).Error)
+	unmanaged := false
+	require.NoError(t, store.ReplaceDotProjectTeams(nil, envoy.ID, []TeamWithMemberIDs{
+		{Name: "core", MemberIDs: []uint{maintainer2.ID}},
+		{Name: "emeritus", Managed: &unmanaged, MemberIDs: []uint{maintainer2.ID}},
+		{Name: "reviewers", MemberIDs: []uint{maintainer1.ID}},
+	}))
+
+	// A soft-deleted team of a live project.
+	deletedTeam := model.ProjectTeam{ProjectID: project1.ID, Name: "retired-team", Source: model.TeamSourceMaintainerD}
+	require.NoError(t, db.Omit("Maintainers", "Project").Create(&deletedTeam).Error)
+	require.NoError(t, db.Create(&model.ProjectTeamMaintainer{ProjectTeamID: deletedTeam.ID, MaintainerID: maintainer2.ID}).Error)
+	require.NoError(t, db.Delete(&deletedTeam).Error)
+
+	// A live team of a soft-deleted project.
+	gone := model.Project{Name: "gone", Maturity: model.Sandbox}
+	require.NoError(t, db.Create(&gone).Error)
+	require.NoError(t, store.ReplaceDotProjectTeams(nil, gone.ID, []TeamWithMemberIDs{
+		{Name: "maintainers", MemberIDs: []uint{maintainer2.ID}},
+	}))
+	require.NoError(t, db.Delete(&gone).Error)
+
+	type teamKey struct {
+		ProjectID uint
+		Source    model.TeamSource
+		Name      string
+	}
+	keys := func(teams []model.ProjectTeam) []teamKey {
+		out := make([]teamKey, 0, len(teams))
+		for _, team := range teams {
+			out = append(out, teamKey{team.ProjectID, team.Source, team.Name})
+		}
+		return out
+	}
+
+	teams, err := store.ListMaintainerTeams(maintainer2.ID)
+	require.NoError(t, err)
+	assert.Equal(t, []teamKey{
+		{project1.ID, model.TeamSourceMaintainerD, model.LegacyTeamName},
+		{project2.ID, model.TeamSourceMaintainerD, model.LegacyTeamName},
+		{envoy.ID, model.TeamSourceDotProject, "core"},
+		{envoy.ID, model.TeamSourceDotProject, "emeritus"},
+	}, keys(teams), "live teams of live projects, ordered by project, source then id")
+	for _, team := range teams {
+		assert.Empty(t, team.Maintainers, "teams are returned without their members")
+	}
+	byName := teamsByName(teams)
+	assert.True(t, byName["core"].IsManaged())
+	assert.False(t, byName["emeritus"].IsManaged())
+
+	teams, err = store.ListMaintainerTeams(maintainer1.ID)
+	require.NoError(t, err)
+	assert.Equal(t, []teamKey{
+		{project1.ID, model.TeamSourceMaintainerD, model.LegacyTeamName},
+		{envoy.ID, model.TeamSourceDotProject, "reviewers"},
+	}, keys(teams), "only the maintainer's own teams")
 }

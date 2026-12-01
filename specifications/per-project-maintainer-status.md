@@ -1,5 +1,7 @@
 # Spec: Per-Project Maintainer Status
 
+> **Superseded.** Stored per-project maintainer status is replaced by `.project` project teams: a maintainer's standing is derived from team membership (active on a managed team, emeritus on unmanaged teams only). See spek spec `20261127013756-771f5e4d-project-teams-managed-flag` (cncf/maintainer-d#172). This document is kept as a historical record.
+
 Status: implementation in progress on this branch/PR.
 Branch: `fix/per-project-maintainer-status` (created from `main`).
 

@@ -106,14 +106,10 @@ paths:
                     totalCount: 2
                 fossa_partial:
                   value:
-                    results:
-                      - userId: 3
-                        roleId: 4
-                        username: alex-example
-                        email: alex@example.dev
-                    pageSize: 1
+                    results: []
+                    pageSize: 0
                     page: 0
-                    totalCount: 1
+                    totalCount: 0
                 fossa_invites:
                   value:
                     results:

@@ -302,8 +302,10 @@ Default request pacing:
 
 `lfx.Enricher.EnrichProject()` builds candidates from two sources:
 
-1. Current project's `.project` `project-maintainers` handles, unless
-   `EnrichAll` is enabled.
+1. Current project's `.project` managed-team handles (every team not marked
+   `managed: false`), sorted by handle so the lookup cap is deterministic,
+   unless `EnrichAll` is enabled. Members only on unmanaged teams are never
+   looked up.
 2. All active maintainers without an LFX observation, if `EnrichAll` is enabled.
 
 For each candidate, `enrichCandidate()`:
@@ -456,8 +458,10 @@ The command still exits successfully if the sync itself completed.
 - `CheckFoundationCSV`
 - `AutoAddMaintainers`
 
-`AutoMaintainerAdder.ProcessProject()` only considers handles in the
-`project-maintainers` team from `.project` `maintainers.yaml`.
+`AutoMaintainerAdder.ProcessProject()` only considers handles in managed
+teams from `.project` `maintainers.yaml` (teams not marked `managed: false`;
+a team with no `managed` field is managed). A handle on several managed teams
+is attributed to the first one in file order.
 
 For each handle:
 

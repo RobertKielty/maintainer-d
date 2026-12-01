@@ -370,6 +370,15 @@ a.companyPill:focus-visible .icon {
   gap: 4px;
 }
 
+.chipTeams {
+  font-size: 12px;
+  color: var(--md-card-muted, rgba(15, 23, 42, 0.6));
+}
+
+[data-theme="dark"] .chipTeams {
+  color: var(--md-card-muted, rgba(230, 232, 238, 0.65));
+}
+
 .chipRefLink {
   display: inline-flex;
   align-items: center;

@@ -26,14 +26,20 @@ type MaintainerDetail = {
   email: string;
   github: string;
   githubEmail: string;
-  status: string;
+  status: "active" | "emeritus" | "none";
   companyId?: number | null;
   company?: string;
   location?: string;
   country?: string;
   timezone?: string;
   lfxUserId?: string;
-  projects: { id: number; name: string; status: string; refUrl?: string }[];
+  projects: {
+    id: number;
+    name: string;
+    refUrl?: string;
+    standing: "active" | "emeritus";
+    teams: string[];
+  }[];
   services?: MaintainerServiceView[];
   observations?: IdentityObservation[];
   createdAt: string;
@@ -55,6 +61,7 @@ const maintainerDataHasChanged = (
     current.email !== next.email ||
     current.github !== next.github ||
     current.githubEmail !== next.githubEmail ||
+    current.status !== next.status ||
     current.company !== next.company ||
     current.companyId !== next.companyId ||
     current.location !== next.location ||
@@ -76,7 +83,8 @@ const maintainerDataHasChanged = (
     if (
       current.projects[index].id !== next.projects[index].id ||
       current.projects[index].name !== next.projects[index].name ||
-      current.projects[index].status !== next.projects[index].status ||
+      current.projects[index].standing !== next.projects[index].standing ||
+      (current.projects[index].teams ?? []).join("\u0000") !== (next.projects[index].teams ?? []).join("\u0000") ||
       current.projects[index].refUrl !== next.projects[index].refUrl
     ) {
       return true;

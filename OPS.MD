@@ -94,6 +94,60 @@ kubectl -n maintainerd logs -f job/<job-name>
 
 Makefile shortcuts exist for some of them: `make migrate-schema`, `make onboarding-backfill-job`, `make github-profile-sync-run`.
 
+## Report .project team drift and size LFX lookups
+
+Goal: See which projects' `.project` maintainers files have teams that look like former maintainers or reviewers but are still managed, and how large the largest managed roster is.
+
+Both scripts are read-only and work from the cached `maintainers.yaml` bodies:
+```
+MD_DB_PASSWORD=... ./scripts/psql-maintainerd.sh -f scripts/report-dot-project-team-drift.sql
+MD_DB_PASSWORD=... ./scripts/psql-maintainerd.sh -f scripts/report-dot-project-team-sizing.sql
+```
+Use `./scripts/psql-local-maintainerd.sh -f ...` against the local database. Each drift row is a fix to raise against that project's `.project` repo: add `managed: false` to the team, as cncf/automation#602 expects. Set `LFX_MAX_LOOKUPS` on refill runs to at least the largest "managed_members" value from the sizing report.
+
+## Rebuild maintainer data under project teams
+
+Goal: Move production from stored maintainer status to `.project` project teams (cncf/maintainer-d#172, folding in #171), then regenerate team memberships and LFX identity results.
+
+What changes: the first `maintainerd-migrate-schema` run after this release backfills `project_teams` / `project_team_maintainers` from `maintainer_projects` and then **drops** `maintainer_projects` and `maintainers.maintainer_status`. That cannot be undone in place; the backup is the rollback.
+
+1. **Optional cleanup.** If the `maintainer-d` test project created during live end-to-end testing is still present, delete it first so it stays out of the backfill: `MD_DB_PASSWORD=... ./scripts/psql-maintainerd.sh -f scripts/delete-maintainer-d-project.sql` (dry run), then again with `-v apply=true`.
+2. **Back up** with `pg_dump` as in "Take a copy of the data in the database", and keep the dump file.
+3. **Rehearse locally.** Restore the dump into `maintainerd_local` (`pg_restore --clean --no-owner -d maintainerd_local maintainerd-prod.dump` against `127.0.0.1:55432`). Then, against it, run `go run ./cmd/migrate`, then `./scripts/psql-local-maintainerd.sh -f sql/migrations/2026_11_27_soft_delete_lfx_identity_observations.sql`, then a local `go run ./cmd/dot-project-sync`. Check the result with the queries in steps 9 and 10. Do not continue if the migrate log reports errors.
+4. **Release.** `make image-set TAG=<tag>`, commit `deploy/manifests/kustomization.yaml`, then `make manifests-apply`. The migrate image must be the one built from this change.
+5. **Migrate.** `make migrate-schema-safe`. Its log line "project-teams backfill: …" reports adopted and unadopted projects, teams, memberships, dropped retired/archived links, and `.project` handles with no maintainer row yet (sync creates those).
+6. **Soft-delete LFX results.** `make lfx-observation-soft-delete-job`. **Record the printed `run_at`**; it is the restore key (step 11).
+7. **Size the lookup cap.** `MD_DB_PASSWORD=... ./scripts/psql-maintainerd.sh -f scripts/report-dot-project-team-sizing.sql`, then set `N` to at least the largest "managed_members" value.
+8. **Refill.** The CronJob stays suspended. Start manual runs with the cap raised:
+   ```
+   job="dot-project-sync-manual-$(date +%s)"
+   kubectl -n maintainerd create job --from=cronjob/dot-project-sync "$job" --dry-run=client -o yaml \
+     | kubectl set env --local -f - LFX_MAX_LOOKUPS=N -o yaml \
+     | kubectl -n maintainerd apply -f -
+   kubectl -n maintainerd logs -f "job/$job"
+   ```
+   Each run stops at `DOT_PROJECT_SYNC_TIMEOUT` (50m), and an LFX 401 or 429 aborts the whole run. Projects synced least recently go first, so repeat until every project has synced since the migration:
+   ```
+   SELECT count(*) FROM projects
+   WHERE deleted_at IS NULL AND (dot_project_last_synced_at IS NULL OR dot_project_last_synced_at < '<migration time>');
+   ```
+9. **Check teams.** Every project with a parseable cached file should have dot-project teams:
+   ```
+   SELECT p.id, p.name FROM projects p JOIN dot_project_sync_states s ON s.project_id = p.id
+   WHERE p.deleted_at IS NULL AND s.maintainers_file_body IS NOT NULL AND s.parse_error IS NULL
+     AND NOT EXISTS (SELECT 1 FROM project_teams pt WHERE pt.project_id = p.id AND pt.source = 'dot-project' AND pt.deleted_at IS NULL);
+   ```
+   An empty result is the goal. Any row means a parse problem or a run that has not reached that project yet.
+10. **Optional enrich-all sweep.** One run with `LFX_ENRICH_ALL_MAINTAINERS=true` (same `kubectl set env` pattern) picks up active maintainers who are named in no `.project` file.
+11. **Drift report.** `MD_DB_PASSWORD=... ./scripts/psql-maintainerd.sh -f scripts/report-dot-project-team-drift.sql`. Each row is a `managed: false` fix to raise against that project's `.project` repo (see "Report .project team drift and size LFX lookups").
+
+Restoring the previous LFX results (only if needed):
+```
+UPDATE maintainer_identity_observations SET deleted_at = NULL
+WHERE source = 'lfx' AND deleted_at = '<run_at from step 6>';
+```
+Restoring the old schema means restoring the step 2 backup.
+
 ## Ingress controller
 
 ingress-nginx runs in the `ingress-nginx` namespace as `Deployment/ingress-nginx-controller` (v1.13.2). It was installed with `kubectl apply` of the upstream static deploy manifest, not Helm, and is not managed from this repo.

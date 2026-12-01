@@ -149,8 +149,12 @@ Then("the dot-project roll call renders the cached maintainer file as formatted 
     "emeritus-maintainers",
     "community",
   ]) {
+    // An unmanaged team's name element also holds its "unmanaged" badge.
     await expect(
-      viewer.locator('[class*="dotProjectTeamName"]').getByText(teamName, { exact: true })
+      viewer
+        .locator('[class*="dotProjectTeamName"]')
+        .filter({ hasText: new RegExp(`^${teamName}(unmanaged)?$`, "i") })
+        .first()
     ).toBeVisible({ timeout: 15000 });
   }
   await expect(viewer.getByText(/team was not found/)).toHaveCount(0);
@@ -161,25 +165,45 @@ Then("the dot-project roll call renders the cached maintainer file as formatted 
   await expect(memberList.locator('a[href^="/maintainers/"]').getByText("antonio-example")).toBeVisible({
     timeout: 15000,
   });
-  const missingHandle = memberList
-    .locator('[class*="dotProjectMissingMaintainerButton"]')
-    .getByText("unmapped-dotproject");
-  await expect(missingHandle).toBeVisible({ timeout: 15000 });
-  await missingHandle.click();
-  const modal = this.page.getByRole("dialog");
-  await expect(modal.getByRole("heading", { name: "Add Maintainer to CNCF INTERNAL DB" })).toBeVisible({
+  // Atlas has adopted .project, so its file's unknown handles cannot be
+  // added from here and its roster is its file: no active maintainer can be
+  // missing from it, so there is no DB-vs-file diff or PR preview (Project
+  // Ember, not yet adopted, covers those).
+  await expect(memberList.getByText("unmapped-dotproject", { exact: true }).first()).toBeVisible({
     timeout: 15000,
   });
-  await expect(modal.getByLabel("GitHub Handle")).toHaveValue("unmapped-dotproject", { timeout: 15000 });
-  await modal.getByRole("button", { name: "Close" }).click();
+  await expect(memberList.getByRole("button", { name: "unmapped-dotproject" })).toHaveCount(0);
   await expect(viewer.getByLabel("MAINTAINERS.yaml source").locator('[class*="yamlTokenComment"]')).toContainText(
     "# Project Atlas dot-project maintainers"
   );
-  const missingDbMaintainer = viewer.getByRole("link", { name: /Alex Example @alex-example/ });
-  await expect(missingDbMaintainer).toBeVisible({
+  await expect(
+    viewer.getByText("All active maintainer-d maintainers are present in the maintainer teams.")
+  ).toBeVisible({ timeout: 15000 });
+  await expect(viewer.getByRole("heading", { name: "DB-vs-file diff" })).toHaveCount(0);
+  await expect(viewer.locator('[aria-label="Pull request preview"]')).toHaveCount(0);
+});
+
+When("I open the DOT-PROJECT ROLL CALL route of a project that has not adopted .project", async function () {
+  this.projectName = "Project Ember";
+  this.projectId = await resolveProjectId(this, this.projectName);
+  await this.page.goto(`${this.baseUrl}/projects/${this.projectId}/dot-project`, {
+    waitUntil: "domcontentloaded",
+  });
+  await expect(this.page.getByRole("heading", { name: this.projectName })).toBeVisible({
     timeout: 15000,
   });
-  await expect(missingDbMaintainer).toHaveAttribute("href", /\/maintainers\/3$/);
+});
+
+Then("the dot-project roll call previews a pull request adding the maintainers missing from the file", async function () {
+  const viewer = this.page.locator('[class*="contentColumn"]').locator('[class*="dotProjectYamlViewer"]');
+  await expect(viewer.getByRole("heading", { name: "Formatted maintainer file", exact: true })).toBeVisible({
+    timeout: 15000,
+  });
+  // Ember's roster is its legacy team (Renee Sample, Alex Example); its file
+  // lists only renee-sample and an unknown handle.
+  const missingDbMaintainer = viewer.getByRole("link", { name: /Alex Example @alex-example/ });
+  await expect(missingDbMaintainer).toBeVisible({ timeout: 15000 });
+  await expect(missingDbMaintainer).toHaveAttribute("href", /\/maintainers\/\d+$/);
   await expect(missingDbMaintainer).toHaveAttribute("title", "Alex Example");
   await expect(viewer.getByRole("button", { name: "Hide PR Preview" })).toBeVisible({ timeout: 15000 });
   const preview = viewer.locator('[aria-label="Pull request preview"]');
@@ -192,4 +216,24 @@ Then("the dot-project roll call renders the cached maintainer file as formatted 
   await expect(preview.locator('[class*="dotProjectDiffLineAdded"]').getByText("alex-example")).toBeVisible({
     timeout: 15000,
   });
+});
+
+Then("the dot-project roll call marks the unmanaged teams", async function () {
+  const contentColumn = this.page.locator('[class*="contentColumn"]');
+  const viewer = contentColumn.locator('[class*="dotProjectYamlViewer"]');
+
+  // A team is managed unless it says `managed: false` (cncf/automation#602).
+  // Seeded Atlas marks emeritus, emeritus-maintainers and community unmanaged.
+  for (const teamName of ["emeritus", "emeritus-maintainers", "community"]) {
+    const header = viewer.locator('[class*="dotProjectTeamName"]').filter({ hasText: new RegExp(`^${teamName}`) });
+    await expect(header.first().locator('[class*="dotProjectTeamUnmanaged"]')).toBeVisible({ timeout: 15000 });
+  }
+  for (const teamName of ["project-maintainers", "maintainers", "release-team"]) {
+    const header = viewer
+      .locator('[class*="dotProjectTeamName"]')
+      .filter({ hasText: new RegExp(`^${teamName}$`) });
+    await expect(header.first()).toBeVisible({ timeout: 15000 });
+    await expect(header.first().locator('[class*="dotProjectTeamUnmanaged"]')).toHaveCount(0);
+  }
+  await expect(viewer.getByText(/managed members/)).toBeVisible({ timeout: 15000 });
 });

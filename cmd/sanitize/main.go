@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -74,7 +75,7 @@ func sanitize(ctx context.Context, store *db.SQLStore, resolver *provenance.Reso
 	for _, p := range projects {
 		// A project that has adopted .project is managed from its
 		// maintainers.yaml by dot-project-sync; its legacy ref file is on its
-		// way out and often stale. Reconciling status against it would archive
+		// way out and often stale. Reconciling the legacy team against it would remove
 		// maintainers who only exist in the new file, so sanitize leaves those
 		// projects alone entirely. "partial" alone is not enough: it also
 		// covers repos where the maintainers file is missing or unparseable
@@ -85,6 +86,17 @@ func sanitize(ctx context.Context, store *db.SQLStore, resolver *provenance.Reso
 			(p.DotProjectAdoptionStatus == dotproject.AdoptionStatusPartial && p.DotProjectMaintainerCount != nil)
 		if dotProjectAuthoritative {
 			log.Printf("sanitize: skip project %d (%s), .project adoption status is %q with a parsed maintainer roster so the legacy ref is no longer authoritative", p.ID, p.Name, p.DotProjectAdoptionStatus)
+			continue
+		}
+		// A project with teams from its .project repo is adopted: its roster
+		// is owned by dot-project-sync and legacy-team writes are refused.
+		adopted, err := store.IsProjectAdopted(p.ID)
+		if err != nil {
+			log.Printf("sanitize: could not check adoption for project %d (%s): %v", p.ID, p.Name, err)
+			continue
+		}
+		if adopted {
+			log.Printf("sanitize: skip project %d (%s), its maintainer teams come from .project", p.ID, p.Name)
 			continue
 		}
 		ref := strings.TrimSpace(p.LegacyMaintainerRef)
@@ -178,12 +190,6 @@ func sanitize(ctx context.Context, store *db.SQLStore, resolver *provenance.Reso
 			}
 		}
 
-		projectStatuses, err := store.ListMaintainerProjectStatuses(p.ID)
-		if err != nil {
-			log.Printf("sanitize: could not load per-project statuses for project %d (%s): %v", p.ID, p.Name, err)
-			continue
-		}
-
 		handleLocations := refparse.ExtractGitHubHandleLocations(body)
 		observedAt := time.Now()
 
@@ -207,24 +213,19 @@ func sanitize(ctx context.Context, store *db.SQLStore, resolver *provenance.Reso
 				writeLegacyRefObservation(ctx, store, resolver, p, m, handle, handleLocations, refOwner, refRepo, pinSnapshot, refPath, refResolvable, notModified, observedAt)
 			}
 
-			currentStatus := projectStatuses[m.ID]
 			if present {
-				if currentStatus != model.ActiveMaintainer {
-					if err := store.UpdateMaintainerProjectStatus(m.ID, p.ID, model.ActiveMaintainer); err != nil {
-						log.Printf("sanitize: failed to mark active maintainer %d (%s) for project %d (%s): %v", m.ID, name, p.ID, p.Name, err)
-					} else {
-						log.Printf("sanitize: marked maintainer %d (%s) active for project %d (%s)", m.ID, name, p.ID, p.Name)
-					}
+				if err := store.AddLegacyTeamMember(p.ID, m.ID); err != nil && !errors.Is(err, db.ErrProjectAdopted) {
+					log.Printf("sanitize: failed to keep maintainer %d (%s) on the legacy team of project %d (%s): %v", m.ID, name, p.ID, p.Name, err)
 				}
 				continue
 			}
 
-			if currentStatus != model.ArchivedMaintainer {
-				if err := store.UpdateMaintainerProjectStatus(m.ID, p.ID, model.ArchivedMaintainer); err != nil {
-					log.Printf("sanitize: failed to archive maintainer %d (%s) for project %d (%s): %v", m.ID, handle, p.ID, p.Name, err)
-				} else {
-					log.Printf("sanitize: archived maintainer %d (%s) for project %d (%s)", m.ID, handle, p.ID, p.Name)
+			if err := store.RemoveLegacyTeamMember(p.ID, m.ID); err != nil {
+				if !errors.Is(err, db.ErrProjectAdopted) {
+					log.Printf("sanitize: failed to remove maintainer %d (%s) from the legacy team of project %d (%s): %v", m.ID, handle, p.ID, p.Name, err)
 				}
+			} else {
+				log.Printf("sanitize: removed maintainer %d (%s) from the legacy team of project %d (%s)", m.ID, handle, p.ID, p.Name)
 			}
 		}
 
@@ -273,7 +274,7 @@ func fetchMaintainerRef(ctx context.Context, client *http.Client, urlStr string,
 		return "", fetchMeta{}, false, err
 	}
 	// Only send conditional headers when we have a cached body to fall back on;
-	// otherwise a 304 would leave us with no content to re-validate maintainer status against.
+	// otherwise a 304 would leave us with no content to re-validate the legacy team against.
 	if cache != nil && cache.Body != "" {
 		if cache.ETag != "" {
 			req.Header.Set("If-None-Match", cache.ETag)

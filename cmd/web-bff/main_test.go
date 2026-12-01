@@ -24,6 +24,7 @@ import (
 	"github.com/testcontainers/testcontainers-go/modules/postgres"
 	"github.com/testcontainers/testcontainers-go/wait"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 	"gorm.io/gorm/logger"
 )
 
@@ -85,7 +86,8 @@ func setupPostgresTestDB(t *testing.T) *gorm.DB {
 		&model.StaffMember{},
 		&model.FoundationOfficer{},
 		&model.Collaborator{},
-		&model.MaintainerProject{},
+		&model.ProjectTeam{},
+		&model.ProjectTeamMaintainer{},
 		&model.MaintainerIdentityObservation{},
 		&model.Service{},
 		&model.RemoteTeam{},
@@ -142,26 +144,24 @@ func TestMaintainerEmailRedaction(t *testing.T) {
 	require.NoError(t, dbConn.Create(&project).Error)
 
 	alice := model.Maintainer{
-		Name:             "Alice Example",
-		Email:            "alice@example.org",
-		GitHubAccount:    "alice-example",
-		GitHubEmail:      "alice@github.example",
-		MaintainerStatus: model.ActiveMaintainer,
-		CompanyID:        &company.ID,
+		Name:          "Alice Example",
+		Email:         "alice@example.org",
+		GitHubAccount: "alice-example",
+		GitHubEmail:   "alice@github.example",
+		CompanyID:     &company.ID,
 	}
 	require.NoError(t, dbConn.Create(&alice).Error)
 
 	bob := model.Maintainer{
-		Name:             "Bob Example",
-		Email:            "bob@example.org",
-		GitHubAccount:    "bob-example",
-		GitHubEmail:      "bob@github.example",
-		MaintainerStatus: model.ActiveMaintainer,
-		CompanyID:        &company.ID,
+		Name:          "Bob Example",
+		Email:         "bob@example.org",
+		GitHubAccount: "bob-example",
+		GitHubEmail:   "bob@github.example",
+		CompanyID:     &company.ID,
 	}
 	require.NoError(t, dbConn.Create(&bob).Error)
 
-	require.NoError(t, dbConn.Model(&project).Association("Maintainers").Append(&alice, &bob))
+	linkLegacyTeam(t, dbConn, project.ID, &alice, &bob)
 
 	staff := model.StaffMember{
 		Name:          "Staff Tester",
@@ -236,14 +236,13 @@ func TestMaintainerDetailSurfacesLinkedLFXProfile(t *testing.T) {
 	// stale-unmatched indefinitely (enrichment skips maintainers that already
 	// have any lfx row), so the response must expose the record's own link.
 	maintainer := model.Maintainer{
-		Name:             "Carol Example",
-		Email:            "carol@example.org",
-		GitHubAccount:    "carol-example",
-		MaintainerStatus: model.ActiveMaintainer,
-		LFXUserID:        "  lf-carol-profile-id  ",
+		Name:          "Carol Example",
+		Email:         "carol@example.org",
+		GitHubAccount: "carol-example",
+		LFXUserID:     "  lf-carol-profile-id  ",
 	}
 	require.NoError(t, dbConn.Create(&maintainer).Error)
-	require.NoError(t, dbConn.Model(&project).Association("Maintainers").Append(&maintainer))
+	linkLegacyTeam(t, dbConn, project.ID, &maintainer)
 
 	staff := model.StaffMember{
 		Name:          "Staff Tester",
@@ -288,22 +287,20 @@ func TestMaintainerCanAccessAllProjectsAndMaintainers(t *testing.T) {
 	require.NoError(t, dbConn.Create(&projectB).Error)
 
 	alice := model.Maintainer{
-		Name:             "Alice Example",
-		Email:            "alice@example.org",
-		GitHubAccount:    "alice-example",
-		MaintainerStatus: model.ActiveMaintainer,
-		CompanyID:        &company.ID,
+		Name:          "Alice Example",
+		Email:         "alice@example.org",
+		GitHubAccount: "alice-example",
+		CompanyID:     &company.ID,
 	}
 	bob := model.Maintainer{
-		Name:             "Bob Example",
-		Email:            "bob@example.org",
-		GitHubAccount:    "bob-example",
-		MaintainerStatus: model.ActiveMaintainer,
-		CompanyID:        &company.ID,
+		Name:          "Bob Example",
+		Email:         "bob@example.org",
+		GitHubAccount: "bob-example",
+		CompanyID:     &company.ID,
 	}
 	require.NoError(t, dbConn.Create(&alice).Error)
 	require.NoError(t, dbConn.Create(&bob).Error)
-	require.NoError(t, dbConn.Model(&projectA).Association("Maintainers").Append(&alice))
+	linkLegacyTeam(t, dbConn, projectA.ID, &alice)
 
 	s := &server{
 		store:      store,
@@ -466,8 +463,10 @@ func TestProjectDetailGeneratesMaintainersYamlWhenNoDotProjectFile(t *testing.T)
 	}
 	require.NoError(t, dbConn.Create(&archived).Error)
 
-	require.NoError(t, dbConn.Model(&project).Association("Maintainers").Append(&alice, &archived))
-	require.NoError(t, store.UpdateMaintainerProjectStatus(archived.ID, project.ID, model.ArchivedMaintainer))
+	linkLegacyTeam(t, dbConn, project.ID, &alice)
+	// The departed maintainer is only on an unmanaged team: emeritus, so they
+	// must not appear in the generated roster.
+	addUnmanagedTeamMember(t, dbConn, project.ID, &archived)
 
 	s := &server{
 		store:      store,
@@ -599,20 +598,18 @@ func TestHandleDotProjectPullRequestCreatesAuditLog(t *testing.T) {
 	require.NoError(t, dbConn.Create(&project).Error)
 
 	alice := model.Maintainer{
-		Name:             "Alice Example",
-		Email:            "alice@example.org",
-		GitHubAccount:    "alice",
-		MaintainerStatus: model.ActiveMaintainer,
+		Name:          "Alice Example",
+		Email:         "alice@example.org",
+		GitHubAccount: "alice",
 	}
 	bob := model.Maintainer{
-		Name:             "Bob Example",
-		Email:            "bob@example.org",
-		GitHubAccount:    "bob",
-		MaintainerStatus: model.ActiveMaintainer,
+		Name:          "Bob Example",
+		Email:         "bob@example.org",
+		GitHubAccount: "bob",
 	}
 	require.NoError(t, dbConn.Create(&alice).Error)
 	require.NoError(t, dbConn.Create(&bob).Error)
-	require.NoError(t, dbConn.Model(&project).Association("Maintainers").Append(&alice, &bob))
+	linkLegacyTeam(t, dbConn, project.ID, &alice, &bob)
 
 	body := `maintainers:
   - teams:
@@ -747,11 +744,10 @@ func TestMaintainerServiceAssociationsForStaff(t *testing.T) {
 	require.NoError(t, dbConn.Create(&fossa).Error)
 
 	maintainer := model.Maintainer{
-		Name:             "Alice Example",
-		Email:            "alice@example.org",
-		GitHubAccount:    "alice-example",
-		GitHubEmail:      "alice@github.example",
-		MaintainerStatus: model.ActiveMaintainer,
+		Name:          "Alice Example",
+		Email:         "alice@example.org",
+		GitHubAccount: "alice-example",
+		GitHubEmail:   "alice@github.example",
 	}
 	require.NoError(t, dbConn.Create(&maintainer).Error)
 
@@ -759,8 +755,8 @@ func TestMaintainerServiceAssociationsForStaff(t *testing.T) {
 	projectB := model.Project{Name: "Project B", Maturity: model.Graduated}
 	require.NoError(t, dbConn.Create(&projectA).Error)
 	require.NoError(t, dbConn.Create(&projectB).Error)
-	require.NoError(t, dbConn.Model(&projectA).Association("Maintainers").Append(&maintainer))
-	require.NoError(t, dbConn.Model(&projectB).Association("Maintainers").Append(&maintainer))
+	linkLegacyTeam(t, dbConn, projectA.ID, &maintainer)
+	linkLegacyTeam(t, dbConn, projectB.ID, &maintainer)
 	require.NoError(t, dbConn.Model(&projectA).Association("Services").Append(&fossa))
 	require.NoError(t, dbConn.Model(&projectB).Association("Services").Append(&fossa))
 
@@ -869,17 +865,16 @@ func TestMaintainerFossaRefreshAction(t *testing.T) {
 	require.NoError(t, dbConn.Create(&staff).Error)
 
 	maintainer := model.Maintainer{
-		Name:             "Alice Example",
-		Email:            "alice@example.org",
-		GitHubAccount:    "alice-example",
-		GitHubEmail:      "alice@github.example",
-		MaintainerStatus: model.ActiveMaintainer,
+		Name:          "Alice Example",
+		Email:         "alice@example.org",
+		GitHubAccount: "alice-example",
+		GitHubEmail:   "alice@github.example",
 	}
 	require.NoError(t, dbConn.Create(&maintainer).Error)
 
 	project := model.Project{Name: "Project Refresh", Maturity: model.Sandbox}
 	require.NoError(t, dbConn.Create(&project).Error)
-	require.NoError(t, dbConn.Model(&project).Association("Maintainers").Append(&maintainer))
+	linkLegacyTeam(t, dbConn, project.ID, &maintainer)
 
 	fossaService := model.Service{Name: "FOSSA", Description: "License scanning"}
 	require.NoError(t, dbConn.Create(&fossaService).Error)
@@ -971,11 +966,10 @@ func TestMaintainerFossaReconcileAction(t *testing.T) {
 	require.NoError(t, dbConn.Create(&staff).Error)
 
 	maintainer := model.Maintainer{
-		Name:             "Alice Example",
-		Email:            "alice@example.org",
-		GitHubAccount:    "alice-example",
-		GitHubEmail:      "alice@github.example",
-		MaintainerStatus: model.ActiveMaintainer,
+		Name:          "Alice Example",
+		Email:         "alice@example.org",
+		GitHubAccount: "alice-example",
+		GitHubEmail:   "alice@github.example",
 	}
 	require.NoError(t, dbConn.Create(&maintainer).Error)
 
@@ -983,8 +977,8 @@ func TestMaintainerFossaReconcileAction(t *testing.T) {
 	projectB := model.Project{Name: "Project B", Maturity: model.Graduated}
 	require.NoError(t, dbConn.Create(&projectA).Error)
 	require.NoError(t, dbConn.Create(&projectB).Error)
-	require.NoError(t, dbConn.Model(&projectA).Association("Maintainers").Append(&maintainer))
-	require.NoError(t, dbConn.Model(&projectB).Association("Maintainers").Append(&maintainer))
+	linkLegacyTeam(t, dbConn, projectA.ID, &maintainer)
+	linkLegacyTeam(t, dbConn, projectB.ID, &maintainer)
 
 	fossaService := model.Service{Name: "FOSSA", Description: "License scanning"}
 	require.NoError(t, dbConn.Create(&fossaService).Error)
@@ -1097,16 +1091,15 @@ func TestFossaInviteRefreshDoesNotRemoveAcceptedInvitations(t *testing.T) {
 	require.NoError(t, dbConn.Create(&staff).Error)
 
 	maintainer := model.Maintainer{
-		Name:             "Vincent Example",
-		Email:            "vincent@example.org",
-		GitHubAccount:    "vincent-example",
-		MaintainerStatus: model.ActiveMaintainer,
+		Name:          "Vincent Example",
+		Email:         "vincent@example.org",
+		GitHubAccount: "vincent-example",
 	}
 	require.NoError(t, dbConn.Create(&maintainer).Error)
 
 	project := model.Project{Name: "Project Tekton", Maturity: model.Graduated}
 	require.NoError(t, dbConn.Create(&project).Error)
-	require.NoError(t, dbConn.Model(&project).Association("Maintainers").Append(&maintainer))
+	linkLegacyTeam(t, dbConn, project.ID, &maintainer)
 
 	fossaService := model.Service{Name: "FOSSA", Description: "License scanning"}
 	require.NoError(t, dbConn.Create(&fossaService).Error)
@@ -1194,16 +1187,15 @@ func TestFossaInviteRefreshDoesNotRemoveDoneTeamAssignments(t *testing.T) {
 	require.NoError(t, dbConn.Create(&staff).Error)
 
 	maintainer := model.Maintainer{
-		Name:             "Tiger Example",
-		Email:            "tiger@example.org",
-		GitHubAccount:    "tiger-example",
-		MaintainerStatus: model.ActiveMaintainer,
+		Name:          "Tiger Example",
+		Email:         "tiger@example.org",
+		GitHubAccount: "tiger-example",
 	}
 	require.NoError(t, dbConn.Create(&maintainer).Error)
 
 	project := model.Project{Name: "Project Velero", Maturity: model.Graduated}
 	require.NoError(t, dbConn.Create(&project).Error)
-	require.NoError(t, dbConn.Model(&project).Association("Maintainers").Append(&maintainer))
+	linkLegacyTeam(t, dbConn, project.ID, &maintainer)
 
 	fossaService := model.Service{Name: "FOSSA", Description: "License scanning"}
 	require.NoError(t, dbConn.Create(&fossaService).Error)
@@ -1288,11 +1280,10 @@ func TestMaintainerFossaInviteAction(t *testing.T) {
 	require.NoError(t, dbConn.Create(&staff).Error)
 
 	maintainer := model.Maintainer{
-		Name:             "Alice Example",
-		Email:            "alice@example.org",
-		GitHubAccount:    "alice-example",
-		GitHubEmail:      "alice@github.example",
-		MaintainerStatus: model.ActiveMaintainer,
+		Name:          "Alice Example",
+		Email:         "alice@example.org",
+		GitHubAccount: "alice-example",
+		GitHubEmail:   "alice@github.example",
 	}
 	require.NoError(t, dbConn.Create(&maintainer).Error)
 
@@ -1300,8 +1291,8 @@ func TestMaintainerFossaInviteAction(t *testing.T) {
 	projectB := model.Project{Name: "Project B", Maturity: model.Incubating}
 	require.NoError(t, dbConn.Create(&projectA).Error)
 	require.NoError(t, dbConn.Create(&projectB).Error)
-	require.NoError(t, dbConn.Model(&projectA).Association("Maintainers").Append(&maintainer))
-	require.NoError(t, dbConn.Model(&projectB).Association("Maintainers").Append(&maintainer))
+	linkLegacyTeam(t, dbConn, projectA.ID, &maintainer)
+	linkLegacyTeam(t, dbConn, projectB.ID, &maintainer)
 
 	fossaService := model.Service{Name: "FOSSA", Description: "License scanning"}
 	require.NoError(t, dbConn.Create(&fossaService).Error)
@@ -1617,10 +1608,9 @@ func TestHandleMaintainerFromRef_AuditLog(t *testing.T) {
 	require.NoError(t, dbConn.Create(&project).Error)
 
 	existing := model.Maintainer{
-		Name:             "",
-		Email:            "sam.quill@example.invalid",
-		GitHubAccount:    "GITHUB_MISSING",
-		MaintainerStatus: model.ActiveMaintainer,
+		Name:          "",
+		Email:         "sam.quill@example.invalid",
+		GitHubAccount: "GITHUB_MISSING",
 	}
 	require.NoError(t, dbConn.Create(&existing).Error)
 
@@ -1888,7 +1878,7 @@ func TestLFXEnrichmentRunStartsAsyncAndRecordsProgress(t *testing.T) {
 		GitHubOrg: "project-enrichment",
 	}
 	require.NoError(t, dbConn.Create(&project).Error)
-	require.NoError(t, dbConn.Model(&project).Association("Maintainers").Append(&alice))
+	linkLegacyTeam(t, dbConn, project.ID, &alice)
 
 	s := &server{
 		store:      store,
@@ -2091,4 +2081,361 @@ func TestHandleAuditFiltersAndExcludesSyncRunsByDefault(t *testing.T) {
 		require.Equal(t, int64(1), response.Total)
 		assert.Equal(t, other.ID, *response.Logs[0].ProjectID)
 	})
+}
+
+// linkLegacyTeam puts each maintainer on the project's managed legacy team.
+func linkLegacyTeam(t *testing.T, dbConn *gorm.DB, projectID uint, maintainers ...*model.Maintainer) {
+	t.Helper()
+	store := db.NewSQLStore(dbConn)
+	for _, m := range maintainers {
+		require.NoError(t, store.AddLegacyTeamMember(projectID, m.ID))
+	}
+}
+
+// addUnmanagedTeamMember puts each maintainer on an unmanaged maintainer-d
+// team of the project, giving them emeritus standing there.
+func addUnmanagedTeamMember(t *testing.T, dbConn *gorm.DB, projectID uint, maintainers ...*model.Maintainer) {
+	t.Helper()
+	managed := false
+	team := model.ProjectTeam{ProjectID: projectID, Name: "maintainer-d emeritus", Source: model.TeamSourceMaintainerD, Managed: &managed}
+	require.NoError(t, dbConn.Omit(clause.Associations).Create(&team).Error)
+	for _, m := range maintainers {
+		require.NoError(t, dbConn.Omit(clause.Associations).Create(&model.ProjectTeamMaintainer{ProjectTeamID: team.ID, MaintainerID: m.ID}).Error)
+	}
+}
+
+// postMaintainerFromRef sends an add-maintainer request as a staff member.
+func postMaintainerFromRef(t *testing.T, dbConn *gorm.DB, store *db.SQLStore, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	now := time.Now()
+	staff := model.StaffMember{Name: "Staff Tester", GitHubAccount: "staff-tester", Email: "staff@example.org"}
+	require.NoError(t, dbConn.Where("git_hub_account = ?", staff.GitHubAccount).FirstOrCreate(&staff).Error)
+	s := &server{
+		store:      store,
+		sessions:   newSessionStore(log.New(io.Discard, "", 0)),
+		cookieName: defaultSessionCookieName,
+		logger:     log.New(io.Discard, "", 0),
+	}
+	s.sessions.Set(session{ID: "staff-session", Login: staff.GitHubAccount, Role: roleStaff, CreatedAt: now, ExpiresAt: now.Add(time.Hour)})
+	req := httptest.NewRequest(http.MethodPost, "/api/maintainers/from-ref", strings.NewReader(body))
+	req.AddCookie(&http.Cookie{Name: s.cookieName, Value: "staff-session"})
+	rec := httptest.NewRecorder()
+	s.requireSession(http.HandlerFunc(s.handleMaintainerFromRef)).ServeHTTP(rec, req)
+	return rec
+}
+
+func TestHandleMaintainerFromRef_AddsToLegacyTeamOnUnadoptedProject(t *testing.T) {
+	dbConn := setupPostgresTestDB(t)
+	store := db.NewSQLStore(dbConn)
+
+	project := model.Project{Name: "Birch", Maturity: model.Sandbox, GitHubOrg: "birch-io"}
+	require.NoError(t, dbConn.Create(&project).Error)
+
+	rec := postMaintainerFromRef(t, dbConn, store, fmt.Sprintf(
+		`{"projectId":%d,"name":"Rae Lin","githubHandle":"raelin","email":"rae@example.invalid","company":"Acme Co"}`, project.ID))
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	var maintainer model.Maintainer
+	require.NoError(t, dbConn.Where("git_hub_account = ?", "raelin").First(&maintainer).Error)
+
+	teams, err := store.ListProjectTeams(project.ID)
+	require.NoError(t, err)
+	require.Len(t, teams, 1)
+	assert.Equal(t, model.LegacyTeamName, teams[0].Name)
+	assert.Equal(t, model.TeamSourceMaintainerD, teams[0].Source)
+	assert.True(t, teams[0].IsManaged())
+
+	standings, err := store.ProjectStandings(project.ID)
+	require.NoError(t, err)
+	assert.Equal(t, model.StandingActive, standings[maintainer.ID])
+}
+
+func TestHandleMaintainerFromRef_RefusesAdoptedProject(t *testing.T) {
+	dbConn := setupPostgresTestDB(t)
+	store := db.NewSQLStore(dbConn)
+
+	project := model.Project{Name: "Volcano", Maturity: model.Incubating, GitHubOrg: "volcano-sh"}
+	require.NoError(t, dbConn.Create(&project).Error)
+	existing := model.Maintainer{Name: "Core Lead", GitHubAccount: "core-lead", Email: "lead@example.invalid"}
+	require.NoError(t, dbConn.Create(&existing).Error)
+	require.NoError(t, store.ReplaceDotProjectTeams(nil, project.ID, []db.TeamWithMemberIDs{
+		{Name: "maintainers", MemberIDs: []uint{existing.ID}},
+	}))
+
+	rec := postMaintainerFromRef(t, dbConn, store, fmt.Sprintf(
+		`{"projectId":%d,"name":"New Person","githubHandle":"new-person","email":"new@example.invalid","company":"Acme Co"}`, project.ID))
+	require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+
+	var body map[string]string
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+	assert.Equal(t, db.ErrProjectAdopted.Error(), body["error"])
+	assert.Equal(t, "https://github.com/volcano-sh/.project", body["dotProjectUrl"])
+
+	var count int64
+	require.NoError(t, dbConn.Model(&model.Maintainer{}).Where("git_hub_account = ?", "new-person").Count(&count).Error)
+	assert.Zero(t, count, "a refused request must not leave a maintainer record behind")
+
+	teams, err := store.ListProjectTeams(project.ID)
+	require.NoError(t, err)
+	require.Len(t, teams, 1)
+	assert.Equal(t, "maintainers", teams[0].Name)
+	assert.Len(t, teams[0].Maintainers, 1)
+}
+
+// newStaffTestServer returns a server over store with a live staff session.
+func newStaffTestServer(t *testing.T, dbConn *gorm.DB, store *db.SQLStore) (*server, string) {
+	t.Helper()
+	now := time.Now()
+	staff := model.StaffMember{Name: "Staff Tester", GitHubAccount: "staff-tester", Email: "staff@example.org"}
+	require.NoError(t, dbConn.Where("git_hub_account = ?", staff.GitHubAccount).FirstOrCreate(&staff).Error)
+	s := &server{
+		store:          store,
+		sessions:       newSessionStore(log.New(io.Discard, "", 0)),
+		cookieName:     defaultSessionCookieName,
+		logger:         log.New(io.Discard, "", 0),
+		fossaTeamCache: map[uint]cachedFossaTeam{},
+	}
+	s.sessions.Set(session{ID: "staff-session", Login: staff.GitHubAccount, Role: roleStaff, CreatedAt: now, ExpiresAt: now.Add(time.Hour)})
+	return s, "staff-session"
+}
+
+// getJSON sends a GET through handler and decodes the JSON object it returns.
+func getJSON(t *testing.T, s *server, handler http.HandlerFunc, path, sessionID string) map[string]any {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodGet, path, nil)
+	req.AddCookie(&http.Cookie{Name: s.cookieName, Value: sessionID})
+	rec := httptest.NewRecorder()
+	s.requireSession(handler).ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var body map[string]any
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+	return body
+}
+
+// entriesByKey indexes a decoded JSON array of objects by the string form of key.
+func entriesByKey(t *testing.T, raw any, key string) map[string]map[string]any {
+	t.Helper()
+	items, ok := raw.([]any)
+	require.True(t, ok, "expected a JSON array, got %#v", raw)
+	out := make(map[string]map[string]any, len(items))
+	for _, item := range items {
+		entry, ok := item.(map[string]any)
+		require.True(t, ok)
+		out[fmt.Sprint(entry[key])] = entry
+	}
+	return out
+}
+
+func TestProjectAndMaintainerDetailServeTeamsAndDerivedStanding(t *testing.T) {
+	dbConn := setupPostgresTestDB(t)
+	store := db.NewSQLStore(dbConn)
+
+	adopted := model.Project{Name: "Aspen", Maturity: model.Sandbox}
+	require.NoError(t, dbConn.Create(&adopted).Error)
+	legacy := model.Project{Name: "Birch", Maturity: model.Sandbox}
+	require.NoError(t, dbConn.Create(&legacy).Error)
+
+	alice := model.Maintainer{Name: "Alice Active", GitHubAccount: "alice", Email: "alice@example.invalid"}
+	bob := model.Maintainer{Name: "Bob Both", GitHubAccount: "bob", Email: "bob@example.invalid"}
+	carol := model.Maintainer{Name: "Carol Emeritus", GitHubAccount: "carol", Email: "carol@example.invalid"}
+	dave := model.Maintainer{Name: "Dave Legacy", GitHubAccount: "dave", Email: "dave@example.invalid"}
+	erin := model.Maintainer{Name: "Erin Teamless", GitHubAccount: "erin", Email: "erin@example.invalid"}
+	for _, m := range []*model.Maintainer{&alice, &bob, &carol, &dave, &erin} {
+		require.NoError(t, dbConn.Create(m).Error)
+	}
+
+	unmanaged := false
+	require.NoError(t, store.ReplaceDotProjectTeams(nil, adopted.ID, []db.TeamWithMemberIDs{
+		{Name: "maintainers", MemberIDs: []uint{alice.ID, bob.ID}},
+		{Name: "emeritus", Managed: &unmanaged, MemberIDs: []uint{carol.ID}},
+	}))
+	linkLegacyTeam(t, dbConn, legacy.ID, &dave)
+	addUnmanagedTeamMember(t, dbConn, legacy.ID, &bob)
+
+	s, sessionID := newStaffTestServer(t, dbConn, store)
+
+	t.Run("adopted project lists dot-project teams and standing per roster entry", func(t *testing.T) {
+		body := getJSON(t, s, s.handleProject, fmt.Sprintf("/api/projects/%d", adopted.ID), sessionID)
+
+		assert.Equal(t, true, body["adopted"])
+		teams := entriesByKey(t, body["teams"], "name")
+		require.Len(t, teams, 2)
+		assert.Equal(t, true, teams["maintainers"]["managed"])
+		assert.Equal(t, "dot-project", teams["maintainers"]["source"])
+		assert.ElementsMatch(t, []any{float64(alice.ID), float64(bob.ID)}, teams["maintainers"]["memberIds"])
+		assert.Equal(t, false, teams["emeritus"]["managed"])
+		assert.Equal(t, "dot-project", teams["emeritus"]["source"])
+		assert.Equal(t, []any{float64(carol.ID)}, teams["emeritus"]["memberIds"])
+
+		roster := entriesByKey(t, body["maintainers"], "github")
+		require.Len(t, roster, 3)
+		for handle, entry := range roster {
+			assert.NotContains(t, entry, "status", "roster entry %s must not carry a stored status", handle)
+		}
+		assert.Equal(t, "active", roster["alice"]["standing"])
+		assert.Equal(t, []any{"maintainers"}, roster["alice"]["teams"])
+		assert.Equal(t, "active", roster["bob"]["standing"])
+		assert.Equal(t, []any{"maintainers"}, roster["bob"]["teams"])
+		assert.Equal(t, "emeritus", roster["carol"]["standing"])
+		assert.Equal(t, []any{"emeritus"}, roster["carol"]["teams"])
+	})
+
+	t.Run("unadopted project reports its maintainer-d teams", func(t *testing.T) {
+		body := getJSON(t, s, s.handleProject, fmt.Sprintf("/api/projects/%d", legacy.ID), sessionID)
+
+		assert.Equal(t, false, body["adopted"])
+		teams := entriesByKey(t, body["teams"], "name")
+		require.Contains(t, teams, model.LegacyTeamName)
+		assert.Equal(t, "maintainer-d", teams[model.LegacyTeamName]["source"])
+		assert.Equal(t, true, teams[model.LegacyTeamName]["managed"])
+		assert.Equal(t, []any{float64(dave.ID)}, teams[model.LegacyTeamName]["memberIds"])
+
+		roster := entriesByKey(t, body["maintainers"], "github")
+		assert.Equal(t, "active", roster["dave"]["standing"])
+		assert.Equal(t, "emeritus", roster["bob"]["standing"])
+	})
+
+	t.Run("maintainer only on an unmanaged team is emeritus", func(t *testing.T) {
+		body := getJSON(t, s, s.handleMaintainer, fmt.Sprintf("/api/maintainers/%d", carol.ID), sessionID)
+
+		assert.Equal(t, "emeritus", body["status"])
+		projects := entriesByKey(t, body["projects"], "name")
+		require.Len(t, projects, 1)
+		assert.Equal(t, "emeritus", projects["Aspen"]["standing"])
+		assert.Equal(t, []any{"emeritus"}, projects["Aspen"]["teams"])
+	})
+
+	t.Run("maintainer active on one project and emeritus on another is active overall", func(t *testing.T) {
+		body := getJSON(t, s, s.handleMaintainer, fmt.Sprintf("/api/maintainers/%d", bob.ID), sessionID)
+
+		assert.Equal(t, "active", body["status"])
+		projects := entriesByKey(t, body["projects"], "name")
+		require.Len(t, projects, 2)
+		assert.Equal(t, "active", projects["Aspen"]["standing"])
+		assert.Equal(t, []any{"maintainers"}, projects["Aspen"]["teams"])
+		assert.Equal(t, "emeritus", projects["Birch"]["standing"])
+		assert.Equal(t, []any{"maintainer-d emeritus"}, projects["Birch"]["teams"])
+	})
+
+	t.Run("maintainer on no team has status none", func(t *testing.T) {
+		body := getJSON(t, s, s.handleMaintainer, fmt.Sprintf("/api/maintainers/%d", erin.ID), sessionID)
+
+		assert.Equal(t, "none", body["status"])
+		assert.Equal(t, []any{}, body["projects"])
+	})
+}
+
+func TestProjectDetailFossaSectionsUseManagedTeamsAndCarryTeamNames(t *testing.T) {
+	dbConn := setupPostgresTestDB(t)
+	store := db.NewSQLStore(dbConn)
+
+	project := model.Project{Name: "Cedar", Maturity: model.Sandbox}
+	require.NoError(t, dbConn.Create(&project).Error)
+	alice := model.Maintainer{Name: "Alice Onboarded", GitHubAccount: "alice", Email: "alice@example.invalid"}
+	bob := model.Maintainer{Name: "Bob Candidate", GitHubAccount: "bob", Email: "bob@example.invalid"}
+	carol := model.Maintainer{Name: "Carol Emeritus", GitHubAccount: "carol", Email: "carol@example.invalid"}
+	for _, m := range []*model.Maintainer{&alice, &bob, &carol} {
+		require.NoError(t, dbConn.Create(m).Error)
+	}
+	unmanaged := false
+	require.NoError(t, store.ReplaceDotProjectTeams(nil, project.ID, []db.TeamWithMemberIDs{
+		{Name: "maintainers", MemberIDs: []uint{alice.ID, bob.ID}},
+		{Name: "emeritus", Managed: &unmanaged, MemberIDs: []uint{bob.ID, carol.ID}},
+	}))
+
+	service := model.Service{Name: "FOSSA", Description: "FOSSA"}
+	require.NoError(t, dbConn.Create(&service).Error)
+	teamName := "CNCF Cedar"
+	remoteTeam := model.RemoteTeam{ProjectID: project.ID, ServiceID: service.ID, RemoteTeamID: 202, RemoteTeamName: &teamName}
+	require.NoError(t, dbConn.Create(&remoteTeam).Error)
+
+	s, sessionID := newStaffTestServer(t, dbConn, store)
+	// The FOSSA team as the API reports it: alice plus someone maintainer-d does not know.
+	s.setCachedFossaTeamEmails(remoteTeam.RemoteTeamID, []string{"alice@example.invalid", "stranger@example.invalid"})
+
+	body := getJSON(t, s, s.handleProject, fmt.Sprintf("/api/projects/%d", project.ID), sessionID)
+
+	members := entriesByKey(t, body["fossaTeamMembers"], "email")
+	require.Len(t, members, 2)
+	assert.Equal(t, float64(alice.ID), members["alice@example.invalid"]["id"])
+	assert.Equal(t, []any{"maintainers"}, members["alice@example.invalid"]["teams"])
+	stranger := members["stranger@example.invalid"]
+	assert.Equal(t, float64(0), stranger["id"])
+	require.Contains(t, stranger, "teams")
+	assert.Equal(t, []any{}, stranger["teams"], "an unmatched FOSSA member has an empty teams array, not null")
+
+	candidates := entriesByKey(t, body["fossaInviteCandidates"], "github")
+	require.Len(t, candidates, 1, "only managed-team members not yet on FOSSA are candidates")
+	require.Contains(t, candidates, "bob")
+	assert.Equal(t, []any{"maintainers", "emeritus"}, candidates["bob"]["teams"], "a candidate on a managed and an unmanaged team carries both names, managed first")
+	assert.NotContains(t, candidates, "carol")
+
+	ineligible := entriesByKey(t, body["fossaInviteIneligible"], "github")
+	require.Len(t, ineligible, 1)
+	require.Contains(t, ineligible, "carol")
+	assert.Equal(t, "Not on a managed team", ineligible["carol"]["reason"])
+	assert.Equal(t, []any{"emeritus"}, ineligible["carol"]["teams"])
+
+	roster := entriesByKey(t, body["maintainers"], "github")
+	assert.Equal(t, []any{"maintainers", "emeritus"}, roster["bob"]["teams"], "the roster lists managed teams first")
+}
+
+func TestFossaInviteSkipsMaintainersNotOnManagedTeam(t *testing.T) {
+	dbConn := setupPostgresTestDB(t)
+	store := db.NewSQLStore(dbConn)
+
+	project := model.Project{Name: "Dogwood", Maturity: model.Sandbox}
+	require.NoError(t, dbConn.Create(&project).Error)
+	alice := model.Maintainer{Name: "Alice Active", GitHubAccount: "alice", Email: "alice@example.invalid"}
+	carol := model.Maintainer{Name: "Carol Emeritus", GitHubAccount: "carol", Email: "carol@example.invalid"}
+	for _, m := range []*model.Maintainer{&alice, &carol} {
+		require.NoError(t, dbConn.Create(m).Error)
+	}
+	unmanaged := false
+	require.NoError(t, store.ReplaceDotProjectTeams(nil, project.ID, []db.TeamWithMemberIDs{
+		{Name: "maintainers", MemberIDs: []uint{alice.ID}},
+		{Name: "emeritus", Managed: &unmanaged, MemberIDs: []uint{carol.ID}},
+	}))
+	service := model.Service{Name: "FOSSA", Description: "FOSSA"}
+	require.NoError(t, dbConn.Create(&service).Error)
+	require.NoError(t, dbConn.Create(&model.RemoteTeam{ProjectID: project.ID, ServiceID: service.ID, RemoteTeamID: 303}).Error)
+
+	s, sessionID := newStaffTestServer(t, dbConn, store)
+	s.testMode = true
+
+	req := httptest.NewRequest(http.MethodPost, "/api/services/fossa/invite", strings.NewReader(
+		fmt.Sprintf(`{"projectId":%d,"maintainerIds":[%d,%d]}`, project.ID, alice.ID, carol.ID)))
+	req.AddCookie(&http.Cookie{Name: s.cookieName, Value: sessionID})
+	rec := httptest.NewRecorder()
+	s.requireSession(http.HandlerFunc(s.handleFossaInvite)).ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	var resp fossaInviteResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	assert.Equal(t, []string{"alice@example.invalid"}, resp.Invited)
+	assert.Equal(t, []string{"carol"}, resp.Skipped)
+	assert.NotContains(t, resp.Invited, "carol@example.invalid")
+
+	var carolInvites, aliceInvites int64
+	require.NoError(t, dbConn.Model(&model.ServiceInvitation{}).Where("maintainer_id = ?", carol.ID).Count(&carolInvites).Error)
+	require.NoError(t, dbConn.Model(&model.ServiceInvitation{}).Where("maintainer_id = ?", alice.ID).Count(&aliceInvites).Error)
+	assert.Zero(t, carolInvites, "no invitation is recorded for someone not on a managed team")
+	assert.Equal(t, int64(1), aliceInvites)
+}
+
+func TestMaintainerStatusEndpointIsRemoved(t *testing.T) {
+	now := time.Now()
+	s := &server{
+		sessions:   newSessionStore(log.New(io.Discard, "", 0)),
+		cookieName: defaultSessionCookieName,
+		logger:     log.New(io.Discard, "", 0),
+	}
+	s.sessions.Set(session{ID: "staff-session", Login: "staff-tester", Role: roleStaff, CreatedAt: now, ExpiresAt: now.Add(time.Hour)})
+
+	req := httptest.NewRequest(http.MethodPost, "/api/maintainers/status", strings.NewReader(`{"maintainerIds":[1],"status":"Emeritus"}`))
+	req.AddCookie(&http.Cookie{Name: s.cookieName, Value: "staff-session"})
+	rec := httptest.NewRecorder()
+	s.requireSession(http.HandlerFunc(s.handleMaintainer)).ServeHTTP(rec, req)
+
+	assert.Equal(t, http.StatusNotFound, rec.Code, rec.Body.String())
 }

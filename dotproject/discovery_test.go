@@ -110,6 +110,10 @@ func TestDiscoverLowercaseMaintainersFileAndDeduplicatesHandles(t *testing.T) {
         members:
           - alice
           - CAROL
+      - name: emeritus
+        managed: false
+        members:
+          - dave
 `,
 			},
 			"example-org/.project@deadbeef:SECURITY.md": {
@@ -134,7 +138,11 @@ func TestDiscoverLowercaseMaintainersFileAndDeduplicatesHandles(t *testing.T) {
 	assert.Equal(t, ParseStatusParsed, result.ProjectParseStatus)
 	assert.Equal(t, ParseStatusParsed, result.MaintainersParseStatus)
 	require.NotNil(t, result.MaintainerCount)
+	// dave is only on the unmanaged emeritus team, so the displayed count
+	// covers the three distinct managed-team members.
 	assert.Equal(t, uint(3), *result.MaintainerCount)
+	require.Len(t, result.Teams, 3)
+	assert.False(t, result.Teams[2].IsManaged())
 	assert.True(t, result.SecurityFile.Exists)
 	assert.False(t, result.ContributingFile.Exists)
 	assert.False(t, result.GovernanceFile.Exists)

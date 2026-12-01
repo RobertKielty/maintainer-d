@@ -16,6 +16,14 @@ Feature: Maintainer profile page
     Then I see the maintainer card for "Antonio Example"
     And I see the maintainer location "Madrid, Spain"
 
+  Scenario: Maintainer card shows the maintainer's standing on each project
+    Given I am signed in as staff
+    When I search for "Antonio"
+    And I click on maintainer "Antonio Example"
+    Then I see the maintainer card for "Antonio Example"
+    And the maintainer card lists "Project Atlas" under "Actively Maintaining" with team "project-maintainers"
+    And the maintainer card lists "Project Comet" under "Emeritus" with team "maintainer-d emeritus"
+
   Scenario: Maintainer card shows location for an Armenian maintainer
     Given I am signed in as staff
     When I search for "Sam"

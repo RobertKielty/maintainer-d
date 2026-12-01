@@ -13,3 +13,11 @@ kubectl -n maintainerd logs -f job/<job-name>
 ```
 
 Makefile shortcuts: `make migrate-schema`, `make migrate-schema-safe`, `make onboarding-backfill-job`, `make github-profile-sync-run`.
+
+## maintainerd-migrate-schema is destructive once per database
+
+The first run of `maintainerd-migrate-schema-job.yaml` after the project-teams change (cncf/maintainer-d#172) moves every `maintainer_projects` link into `project_teams` / `project_team_maintainers`, then **drops** `maintainer_projects` and `maintainers.maintainer_status` in the same transaction. Take a production backup and rehearse against a local restore first. Later runs skip the backfill because the old table is gone.
+
+## maintainerd-lfx-observation-soft-delete (project-teams rebuild)
+
+`maintainerd-lfx-observation-soft-delete-job.yaml` soft-deletes every live `lfx` identity observation so the rebuild regenerates them (`make lfx-observation-soft-delete-job`). Run it once, after the backup and after `maintainerd-migrate-schema`. It prints a `run_at` timestamp: record it, because restoring is `UPDATE maintainer_identity_observations SET deleted_at = NULL WHERE source = 'lfx' AND deleted_at = '<run_at>'`. A second run changes nothing. The full order is in OPS.MD, "Rebuild maintainer data under project teams".
