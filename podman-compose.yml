@@ -1,0 +1,86 @@
+version: "3.8"
+
+services:
+  pg-local:
+    image: docker.io/library/postgres:16
+    container_name: pg-local
+    environment:
+      POSTGRES_USER: rk
+      POSTGRES_PASSWORD: localpass
+      POSTGRES_DB: maintainerd_local
+    ports:
+      - "55432:5432"
+    volumes:
+      - pg_local_data:/var/lib/postgresql/data
+      - ./maintainerd-prod.dump:/docker-entrypoint-initdb.d/maintainerd.dump:ro,Z
+      - ./scripts/pg_restore_init.sh:/docker-entrypoint-initdb.d/10_pg_restore_init.sh:ro,Z
+    restart: unless-stopped
+
+  pg-test:
+    image: docker.io/library/postgres:16
+    container_name: pg-test
+    environment:
+      POSTGRES_USER: rk
+      POSTGRES_PASSWORD: localpass
+      POSTGRES_DB: maintainerd_test
+    ports:
+      - "55433:5432"
+    volumes:
+      - pg_test_data:/var/lib/postgresql/data
+    restart: unless-stopped
+
+  pgadmin4:
+    image: docker.io/dpage/pgadmin4:9.11
+    container_name: pgadmin4
+    user: "0"
+    ports:
+      - "5050:80"
+    environment:
+      PGADMIN_DEFAULT_EMAIL: admin@example.com
+      PGADMIN_DEFAULT_PASSWORD: admin
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        cat <<'EOF' > /pgadmin4/servers.json
+        {
+          "Servers": {
+            "1": {
+              "Name": "pg-local",
+              "Group": "Local",
+              "Host": "pg-local",
+              "Port": 5432,
+              "MaintenanceDB": "maintainerd_local",
+              "Username": "rk",
+              "PassFile": "/pgpass",
+              "SSLMode": "prefer"
+            },
+            "2": {
+              "Name": "pg-test",
+              "Group": "Local",
+              "Host": "pg-test",
+              "Port": 5432,
+              "MaintenanceDB": "maintainerd_test",
+              "Username": "rk",
+              "PassFile": "/pgpass",
+              "SSLMode": "prefer"
+            }
+          }
+        }
+        EOF
+        cat <<'EOF' > /pgpass
+        pg-local:5432:maintainerd_local:rk:localpass
+        pg-test:5432:maintainerd_test:rk:localpass
+        EOF
+        chown 5050:5050 /pgadmin4/servers.json
+        chown 5050:5050 /pgpass
+        chmod 600 /pgpass
+        exec /entrypoint.sh
+    volumes:
+      - pgadmin_data:/var/lib/pgadmin
+    restart: unless-stopped
+
+volumes:
+  pg_local_data:
+  pg_test_data:
+  pgadmin_data:

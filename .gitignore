@@ -18,7 +18,6 @@ coverage.out
 .npm-cache/
 .config/
 bin/
-podman-compose.yml
 maintainerd
 maintainerd*.db
 maintainerd*.dump
