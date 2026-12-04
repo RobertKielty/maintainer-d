@@ -8,15 +8,17 @@ Run one Job:
 
 ```bash
 kubectl -n maintainerd delete job <job-name> --ignore-not-found   # Job specs are immutable
-kubectl -n maintainerd apply -f deploy/jobs/<file>.yaml
+scripts/render-job.sh deploy/jobs/<file>.yaml | kubectl -n maintainerd apply -f -
 kubectl -n maintainerd logs -f job/<job-name>
 ```
+
+The files say `:latest`. `scripts/render-job.sh` replaces every `ghcr.io/cncf` image with the tag pinned in `deploy/manifests/kustomization.yaml`, so a Job runs the same release as the long-lived workloads, and it fails if an image has no pin. Applying a file directly with `-f` runs whatever `:latest` happens to be.
 
 Makefile shortcuts: `make migrate-schema`, `make migrate-schema-safe`, `make onboarding-backfill-job`, `make github-profile-sync-run`.
 
 ## maintainerd-migrate-schema is destructive once per database
 
-The first run of `maintainerd-migrate-schema-job.yaml` after the project-teams change (cncf/maintainer-d#172) moves every `maintainer_projects` link into `project_teams` / `project_team_maintainers`, then **drops** `maintainer_projects` and `maintainers.maintainer_status` in the same transaction. Take a production backup and rehearse against a local restore first. Later runs skip the backfill because the old table is gone.
+The first run of `maintainerd-migrate-schema-job.yaml` after the project-teams change (cncf/maintainer-d#172) moves every `maintainer_projects` link into `project_teams` / `project_team_maintainers`, then **drops** `maintainer_projects` and `maintainers.maintainer_status` in the same transaction. Take a production backup and rehearse against a local restore first. Later runs skip the backfill because the old table is gone. Run it with `make migrate-schema-safe`, which stops every DB-writing workload first (see OPS.MD, "Run schema migrations").
 
 ## maintainerd-lfx-observation-soft-delete (project-teams rebuild)
 

@@ -24,6 +24,8 @@ resources:
 # resource files. `make image-set TAG=<tag>` and the per-service *-image-set
 # targets rewrite newTag here (via scripts/pin-image-tag.sh) and then apply,
 # so commit this file after every deploy to keep git matching the cluster.
+# maintainerd-migrate has no long-lived workload: scripts/render-job.sh reads its
+# pin (and the others) when a one-shot Job in deploy/jobs/ is run.
 images:
   - name: ghcr.io/cncf/maintainerd
     newTag: main-07fca12
@@ -32,6 +34,8 @@ images:
   - name: ghcr.io/cncf/maintainerd-fossa-poller
     newTag: main-07fca12
   - name: ghcr.io/cncf/maintainerd-github-profile-sync
+    newTag: main-07fca12
+  - name: ghcr.io/cncf/maintainerd-migrate
     newTag: main-07fca12
   - name: ghcr.io/cncf/maintainerd-web
     newTag: main-07fca12

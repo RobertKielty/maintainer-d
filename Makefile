@@ -27,6 +27,7 @@ IMAGE_REPO ?= $(REGISTRY)/$(GH_ORG_LC)/maintainerd
 DOT_PROJECT_SYNC_IMAGE_REPO ?= $(REGISTRY)/$(GH_ORG_LC)/maintainerd-dot-project-sync
 FOSSA_POLLER_IMAGE_REPO ?= $(REGISTRY)/$(GH_ORG_LC)/maintainerd-fossa-poller
 GITHUB_PROFILE_SYNC_IMAGE_REPO ?= $(REGISTRY)/$(GH_ORG_LC)/maintainerd-github-profile-sync
+MIGRATE_IMAGE_REPO ?= $(REGISTRY)/$(GH_ORG_LC)/maintainerd-migrate
 
 # Deploying an image means pinning its tag in deploy/manifests/kustomization.yaml
 # and applying that directory, so git records what is running.
@@ -287,9 +288,13 @@ dot-project-sync-run:
 	'
 
 .PHONY: migrate-schema
+# Runs the migrate Job at the tag pinned in deploy/manifests/kustomization.yaml
+# while other workloads keep running. Prefer migrate-schema-safe.
 migrate-schema:
 	@echo "Running schema migration job in namespace $(NAMESPACE) [ctx=$(CTX_STR)]"
-	@kubectl -n $(NAMESPACE) $(if $(KUBECONTEXT),--context $(KUBECONTEXT)) apply -f deploy/jobs/maintainerd-migrate-schema-job.yaml
+	@kubectl -n $(NAMESPACE) $(if $(KUBECONTEXT),--context $(KUBECONTEXT)) delete job maintainerd-migrate-schema --ignore-not-found
+	@scripts/render-job.sh deploy/jobs/maintainerd-migrate-schema-job.yaml | \
+		kubectl -n $(NAMESPACE) $(if $(KUBECONTEXT),--context $(KUBECONTEXT)) apply -f -
 
 .PHONY: onboarding-backfill-job
 onboarding-backfill-job:
@@ -301,7 +306,7 @@ github-profile-sync-run:
 	@bash -c 'set -euo pipefail; \
 	echo "Recreating GitHub profile sync job in namespace $(NAMESPACE) [ctx=$(CTX_STR)]"; \
 	kubectl -n $(NAMESPACE) $(if $(KUBECONTEXT),--context $(KUBECONTEXT)) delete job github-profile-sync --ignore-not-found; \
-	kubectl -n $(NAMESPACE) $(if $(KUBECONTEXT),--context $(KUBECONTEXT)) apply -f deploy/jobs/github-profile-sync-job.yaml; \
+	scripts/render-job.sh deploy/jobs/github-profile-sync-job.yaml | kubectl -n $(NAMESPACE) $(if $(KUBECONTEXT),--context $(KUBECONTEXT)) apply -f -; \
 	deadline=$$(( $$(date +%s) + 5400 )); \
 	wait_status=1; \
 	while [ "$$(date +%s)" -lt "$$deadline" ]; do \
@@ -336,27 +341,10 @@ fossa-poller-cronjob:
 	@$(MAKE) fossa-poller-deploy
 
 .PHONY: migrate-schema-safe
+# Stops every DB-writing workload, runs the migrate Job at the pinned tag, then
+# applies deploy/manifests to bring everything back. See scripts/migrate-schema-safe.sh.
 migrate-schema-safe:
-	@bash -c 'set -euo pipefail; \
-	echo "Scaling Deployment/maintainerd to 0 for schema migration [ctx=$(CTX_STR)]"; \
-	kubectl -n $(NAMESPACE) $(if $(KUBECONTEXT),--context $(KUBECONTEXT)) scale deploy/maintainerd --replicas=0; \
-	echo "Resolving PVC attachment node for maintainerd-db [ctx=$(CTX_STR)]"; \
-	pv="$$(kubectl -n $(NAMESPACE) $(if $(KUBECONTEXT),--context $(KUBECONTEXT)) get pvc maintainerd-db -o jsonpath="{.spec.volumeName}")"; \
-	node="$$(kubectl get volumeattachment -o jsonpath="{range .items[?(@.spec.source.persistentVolumeName==\"$${pv}\")]}{.spec.nodeName}{end}")"; \
-	kubectl -n $(NAMESPACE) $(if $(KUBECONTEXT),--context $(KUBECONTEXT)) delete job maintainerd-migrate-schema --ignore-not-found; \
-	if [ -n "$${node}" ]; then \
-		echo "Running schema migration job pinned to node $${node} [ctx=$(CTX_STR)]"; \
-		kubectl create -f deploy/jobs/maintainerd-migrate-schema-job.yaml --dry-run=client -o json | \
-		kubectl patch --local -f - -p "{\"spec\":{\"template\":{\"spec\":{\"nodeName\":\"$${node}\"}}}}" -o json | \
-		kubectl apply -f -; \
-	else \
-		echo "No attachment node found; running migration job without pinning [ctx=$(CTX_STR)]"; \
-		kubectl -n $(NAMESPACE) $(if $(KUBECONTEXT),--context $(KUBECONTEXT)) apply -f deploy/jobs/maintainerd-migrate-schema-job.yaml; \
-	fi; \
-	kubectl -n $(NAMESPACE) $(if $(KUBECONTEXT),--context $(KUBECONTEXT)) wait --for=condition=complete job/maintainerd-migrate-schema --timeout=300s; \
-	echo "Scaling Deployment/maintainerd back to 1 [ctx=$(CTX_STR)]"; \
-	kubectl -n $(NAMESPACE) $(if $(KUBECONTEXT),--context $(KUBECONTEXT)) scale deploy/maintainerd --replicas=1; \
-	'
+	@NAMESPACE=$(NAMESPACE) KUBECONTEXT=$(KUBECONTEXT) scripts/migrate-schema-safe.sh
 
 # One-shot: soft-delete live `lfx` identity observations for the project-teams
 # rebuild. Prints the run_at timestamp needed to restore them (see OPS.MD).
@@ -1051,9 +1039,9 @@ github-profile-sync-image-set:
 	$(call pin-and-apply,$(GITHUB_PROFILE_SYNC_IMAGE_REPO))
 
 .PHONY: image-set
-# Sets every long-lived workload (Deployments and CronJobs) to one release TAG.
-# One-shot Jobs in deploy/jobs/ are not covered: a Job's image is fixed when it
-# is created, so pick the tag in the Job manifest when you run it.
+# Sets every long-lived workload (Deployments and CronJobs) to one release TAG,
+# and pins the migrate image too. One-shot Jobs pick up the pins when run
+# through scripts/render-job.sh (make migrate-schema-safe, github-profile-sync-run).
 image-set:
 	$(require-explicit-tag)
 	@$(MAKE) --no-print-directory image-pin TAG=$(TAG)
@@ -1061,11 +1049,11 @@ image-set:
 	@echo "Commit deploy/manifests/kustomization.yaml so git matches the cluster."
 
 .PHONY: image-pin
-# Pins every long-lived workload to one release TAG in
+# Pins every long-lived workload and the migrate image to one release TAG in
 # deploy/manifests/kustomization.yaml without touching the cluster.
 image-pin:
 	$(require-explicit-tag)
-	@scripts/pin-image-tag.sh $(TAG) $(IMAGE_REPO) $(WEB_IMAGE_REPO) $(WEB_BFF_IMAGE_REPO) $(FOSSA_POLLER_IMAGE_REPO) $(DOT_PROJECT_SYNC_IMAGE_REPO) $(GITHUB_PROFILE_SYNC_IMAGE_REPO)
+	@scripts/pin-image-tag.sh $(TAG) $(IMAGE_REPO) $(WEB_IMAGE_REPO) $(WEB_BFF_IMAGE_REPO) $(FOSSA_POLLER_IMAGE_REPO) $(DOT_PROJECT_SYNC_IMAGE_REPO) $(GITHUB_PROFILE_SYNC_IMAGE_REPO) $(MIGRATE_IMAGE_REPO)
 
 # Convenience combo target
 .PHONY: secrets

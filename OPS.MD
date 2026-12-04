@@ -40,7 +40,13 @@ Goal: Deploy a new build and record it in git.
 make image-set TAG=main-<sha7>       # every Deployment and CronJob
 make web-image-set TAG=main-<sha7>   # or a single service
 ```
-This rewrites `newTag` in `deploy/manifests/kustomization.yaml` and runs `manifests-apply`. To prepare the change without touching the cluster, use `make image-pin TAG=main-<sha7>`.
+This rewrites `newTag` in `deploy/manifests/kustomization.yaml` and runs `manifests-apply`. To prepare the change without touching the cluster, use `make image-pin TAG=main-<sha7>`. `image-set` and `image-pin` also pin `maintainerd-migrate`, which one-shot Jobs pick up (see "Run schema migrations").
+
+If the release changes the database schema, don't use `image-set`: the new code would start before the schema exists, or the old code would keep writing to a schema it doesn't know. Pin first, then let the migration bring the new code up:
+```
+make image-pin TAG=main-<sha7>
+make migrate-schema-safe
+```
 
 3) Commit `deploy/manifests/kustomization.yaml` on a branch and open a PR so git records what is running.
 
@@ -56,30 +62,22 @@ make images-build TAG=$TAG && make images-push TAG=$TAG
 
 Goal: Apply database schema changes safely without re-importing data.
 
-1) Make sure the migrate image is current. CI pushes `ghcr.io/cncf/maintainerd-migrate:latest` on every merge to main that changes code, and the job uses `:latest`. To build locally instead:
+The migrate Job runs `ghcr.io/cncf/maintainerd-migrate` at the tag pinned in `deploy/manifests/kustomization.yaml`, never `:latest`. `scripts/render-job.sh` substitutes the pin when the Job is created. `make image-pin` / `make image-set` update it together with the other images.
+
+1) Pin the release whose schema you want (skip if it is already pinned and running):
 ```
-make migrate-image-push TAG=<tag>   # builds first
+make image-pin TAG=main-<sha7>
 ```
 
-2) Apply the migrate job manifest:
+2) Run the migration:
 ```
-kubectl -n maintainerd apply -f deploy/jobs/maintainerd-migrate-schema-job.yaml
+make migrate-schema-safe
 ```
+This suspends the `dot-project-sync` and `github-profile-sync` CronJobs and stops if any Job is still running. Then it scales `maintainerd`, `maintainerd-web-bff` and `maintainerd-fossa-poller` to 0, runs the migrate Job and prints its log. Finally it runs `kubectl apply -k deploy/manifests`, which restores replicas and suspend flags from git and rolls out the pinned tags. So the old code never runs against the new schema. If any step fails, the workloads stay stopped; fix the cause, then re-run it or run `make manifests-apply`.
 
-3) Wait for completion:
-```
-kubectl -n maintainerd wait --for=condition=complete job/maintainerd-migrate-schema --timeout=5m
-```
+`make migrate-schema` runs the same Job without stopping anything. Use it only for changes that running code tolerates.
 
-4) Check logs:
-```
-kubectl -n maintainerd logs job/maintainerd-migrate-schema
-```
-
-5) Cleanup (optional):
-```
-kubectl -n maintainerd delete job/maintainerd-migrate-schema
-```
+3) Commit `deploy/manifests/kustomization.yaml` if step 1 changed it.
 
 ## Run a one-shot job
 
@@ -88,9 +86,10 @@ Goal: Run a migration, backfill or other one-off task without touching the long-
 One-shot Jobs live in `deploy/jobs/`. Apply exactly one file, on purpose; never apply the directory wholesale. A Job's spec is immutable, so delete any previous run first:
 ```
 kubectl -n maintainerd delete job <job-name> --ignore-not-found
-kubectl -n maintainerd apply -f deploy/jobs/<file>.yaml
+scripts/render-job.sh deploy/jobs/<file>.yaml | kubectl -n maintainerd apply -f -
 kubectl -n maintainerd logs -f job/<job-name>
 ```
+`scripts/render-job.sh` swaps each `ghcr.io/cncf/...:latest` image for the tag pinned in `deploy/manifests/kustomization.yaml`.
 
 Makefile shortcuts exist for some of them: `make migrate-schema`, `make onboarding-backfill-job`, `make github-profile-sync-run`.
 
@@ -109,14 +108,16 @@ Use `./scripts/psql-local-maintainerd.sh -f ...` against the local database. Eac
 
 Goal: Move production from stored maintainer status to `.project` project teams (cncf/maintainer-d#172, folding in #171), then regenerate team memberships and LFX identity results.
 
+Production ran this rebuild in December 2026 with release `main-07fca12`. The steps stay here for local rehearsals against a production dump and as the restore reference.
+
 What changes: the first `maintainerd-migrate-schema` run after this release backfills `project_teams` / `project_team_maintainers` from `maintainer_projects` and then **drops** `maintainer_projects` and `maintainers.maintainer_status`. That cannot be undone in place; the backup is the rollback.
 
-1. **Optional cleanup.** If the `maintainer-d` test project created during live end-to-end testing is still present, delete it first so it stays out of the backfill: `MD_DB_PASSWORD=... ./scripts/psql-maintainerd.sh -f scripts/delete-maintainer-d-project.sql` (dry run), then again with `-v apply=true`.
-2. **Back up** with `pg_dump` as in "Take a copy of the data in the database", and keep the dump file.
-3. **Rehearse locally.** Restore the dump into `maintainerd_local` (`pg_restore --clean --no-owner -d maintainerd_local maintainerd-prod.dump` against `127.0.0.1:55432`). Then, against it, run `go run ./cmd/migrate`, then `./scripts/psql-local-maintainerd.sh -f sql/migrations/2026_11_27_soft_delete_lfx_identity_observations.sql`, then a local `go run ./cmd/dot-project-sync`. Check the result with the queries in steps 9 and 10. Do not continue if the migrate log reports errors.
-4. **Release.** `make image-set TAG=<tag>`, commit `deploy/manifests/kustomization.yaml`, then `make manifests-apply`. The migrate image must be the one built from this change.
-5. **Migrate.** `make migrate-schema-safe`. Its log line "project-teams backfill: …" reports adopted and unadopted projects, teams, memberships, dropped retired/archived links, and `.project` handles with no maintainer row yet (sync creates those).
-6. **Soft-delete LFX results.** `make lfx-observation-soft-delete-job`. **Record the printed `run_at`**; it is the restore key (step 11).
+1. **Back up** with `pg_dump` as in "Take a copy of the data in the database", and keep the dump file.
+2. **Rehearse locally.** Restore the dump into `maintainerd_local` (`pg_restore --clean --no-owner -d maintainerd_local maintainerd-prod.dump` against `127.0.0.1:55432`). Then, against it, run `go run ./cmd/migrate`, then `./scripts/psql-local-maintainerd.sh -f sql/migrations/2026_11_27_soft_delete_lfx_identity_observations.sql`, then a local `go run ./cmd/dot-project-sync`. Check the result with the query in step 9. Do not continue if the migrate log reports errors.
+3. **Pin the release.** `make image-pin TAG=<tag>` (this pins the migrate image as well), and commit `deploy/manifests/kustomization.yaml`. Do not use `image-set`: it would start the new code before the schema exists.
+4. **Migrate and release.** `make migrate-schema-safe` stops every DB-writing workload, runs the migration with the pinned migrate image and then applies `deploy/manifests`, which starts the new code. Its log line "project-teams backfill: …" reports adopted and unadopted projects, teams, memberships, dropped retired/archived links, and `.project` handles with no maintainer row yet (sync creates those). The team and membership numbers are counted before same-named teams are merged, so they run higher than what is stored; check `SELECT count(*) FROM project_teams` and `SELECT count(*) FROM project_team_maintainers` for the real figures.
+5. **Optional cleanup.** If the `maintainer-d` test project created during live end-to-end testing is still present, delete it now: `MD_DB_PASSWORD=... ./scripts/psql-maintainerd.sh -f scripts/delete-maintainer-d-project.sql` (dry run), then again with `-v apply=true`. This script and `scripts/merge-safe-duplicate-maintainers.sh` read the project-teams tables, so they only work after step 4.
+6. **Soft-delete LFX results.** `make lfx-observation-soft-delete-job`. **Record the printed `run_at`**; it is the restore key (see the end of this section).
 7. **Size the lookup cap.** `MD_DB_PASSWORD=... ./scripts/psql-maintainerd.sh -f scripts/report-dot-project-team-sizing.sql`, then set `N` to at least the largest "managed_members" value.
 8. **Refill.** The CronJob stays suspended. Start manual runs with the cap raised:
    ```
@@ -146,7 +147,7 @@ Restoring the previous LFX results (only if needed):
 UPDATE maintainer_identity_observations SET deleted_at = NULL
 WHERE source = 'lfx' AND deleted_at = '<run_at from step 6>';
 ```
-Restoring the old schema means restoring the step 2 backup.
+Restoring the old schema means restoring the step 1 backup.
 
 ## Ingress controller
 
