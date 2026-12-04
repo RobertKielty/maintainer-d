@@ -26,14 +26,14 @@ resources:
 # so commit this file after every deploy to keep git matching the cluster.
 images:
   - name: ghcr.io/cncf/maintainerd
-    newTag: main-94cc6c1
+    newTag: main-07fca12
   - name: ghcr.io/cncf/maintainerd-dot-project-sync
-    newTag: main-5da6570
+    newTag: main-07fca12
   - name: ghcr.io/cncf/maintainerd-fossa-poller
-    newTag: main-94cc6c1
+    newTag: main-07fca12
   - name: ghcr.io/cncf/maintainerd-github-profile-sync
-    newTag: main-94cc6c1
+    newTag: main-07fca12
   - name: ghcr.io/cncf/maintainerd-web
-    newTag: main-94cc6c1
+    newTag: main-07fca12
   - name: ghcr.io/cncf/maintainerd-web-bff
-    newTag: main-94cc6c1
+    newTag: main-07fca12
