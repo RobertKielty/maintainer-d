@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"os"
@@ -50,15 +51,26 @@ type syncConfig struct {
 	GistID             string `json:"gist_id"`
 	GistFilename       string `json:"gist_filename"`
 	GistDescription    string `json:"gist_description"`
+	// Project, when set, limits the run to that one project (name or numeric
+	// ID) for interactive use. Empty means the whole-fleet batch run.
+	Project string `json:"project,omitempty"`
 }
 
 func main() {
 	cfg := parseFlags()
+	if cfg.Project != "" && cfg.WriteGist {
+		// The gist is the fleet-wide report; publishing one project's row
+		// would replace it with a one-line report.
+		log.Fatal("-write-gist cannot be combined with -project")
+	}
 	log.Printf("dot-project sync config=%s", configJSON(cfg))
 	timeout := envDuration("DOT_PROJECT_SYNC_TIMEOUT", 50*time.Minute)
 	timeoutSource := "default"
 	if strings.TrimSpace(os.Getenv("DOT_PROJECT_SYNC_TIMEOUT")) != "" {
 		timeoutSource = "DOT_PROJECT_SYNC_TIMEOUT"
+	} else if cfg.Project != "" {
+		timeout = 10 * time.Minute
+		timeoutSource = "single project"
 	} else if strings.EqualFold(strings.TrimSpace(os.Getenv("LFX_ENRICH_ALL_MAINTAINERS")), "true") {
 		timeout = time.Hour
 		timeoutSource = "LFX_ENRICH_ALL_MAINTAINERS=true"
@@ -110,13 +122,26 @@ func main() {
 		log.Fatalf("LFX credential check failed: %v", lfx.PlatformAccessError(err))
 	}
 
+	var singleProject *model.Project
+	if cfg.Project != "" {
+		// Resolve before any LFX or GitHub work so a typo fails instantly.
+		projects, err := store.ListProjects()
+		if err != nil {
+			log.Fatalf("failed to list projects: %v", err)
+		}
+		singleProject, err = findProject(projects, cfg.Project)
+		if err != nil {
+			log.Fatal(err)
+		}
+	}
+
 	syncer := &dotproject.Syncer{
 		Store: store,
 		Discoverer: &dotproject.Discoverer{
 			Client: &dotproject.GitHubRepositoryClient{Client: client},
 		},
 		AutoAdder: buildAutoAdder(store, cfg, foundationIndex, lfxIdentityResolver{client: lfxClient}, client),
-		Enricher:  buildLFXEnricher(store, lfxClient),
+		Enricher:  buildLFXEnricher(store, lfxClient, cfg.Project != ""),
 		MaintainersFileVisitor: func(project model.Project, file dotproject.FileDiscovery) {
 			log.Printf("%s has a %s file", projectLabel(project), dotProjectFileURL(file))
 		},
@@ -131,9 +156,18 @@ func main() {
 		},
 	}
 
-	summary, err := syncer.SyncAll(ctx)
-	if err != nil {
-		log.Fatalf("dot-project sync failed: %v", err)
+	var summary dotproject.SyncSummary
+	if singleProject != nil {
+		summary, err = syncer.SyncOne(ctx, *singleProject)
+		if err != nil {
+			printProjectReport(os.Stdout, *singleProject, summary)
+			log.Fatalf("dot-project sync of %s failed: %v", projectLabel(*singleProject), err)
+		}
+	} else {
+		summary, err = syncer.SyncAll(ctx)
+		if err != nil {
+			log.Fatalf("dot-project sync failed: %v", err)
+		}
 	}
 	// Post-run bookkeeping must not reuse the run's context: after a clean
 	// stopped-early return it is already exhausted, and even a run that
@@ -204,6 +238,46 @@ func main() {
 		summary.StoppedEarly,
 		summary.RemainingProjects,
 	)
+	if singleProject != nil {
+		printProjectReport(os.Stdout, *singleProject, summary)
+	}
+}
+
+// findProject resolves ref, a project name (case-insensitive) or numeric ID,
+// against the loaded projects.
+func findProject(projects []model.Project, ref string) (*model.Project, error) {
+	ref = strings.TrimSpace(ref)
+	if ref == "" {
+		return nil, fmt.Errorf("project name or ID is required")
+	}
+	id, idErr := strconv.ParseUint(ref, 10, 64)
+	for i := range projects {
+		p := &projects[i]
+		if strings.EqualFold(strings.TrimSpace(p.Name), ref) || (idErr == nil && uint64(p.ID) == id) {
+			return p, nil
+		}
+	}
+	return nil, fmt.Errorf("no project named or numbered %q", ref)
+}
+
+// printProjectReport writes the operator-facing result of a single-project run.
+func printProjectReport(w io.Writer, project model.Project, summary dotproject.SyncSummary) {
+	fmt.Fprintf(w, "\nProject: %s (id %d)\n", projectLabel(project), project.ID)
+	fmt.Fprintf(w, "  .project adoption: synced=%d adopted=%d partial=%d repo_only=%d not_found=%d errored=%d\n",
+		summary.Synced, summary.Adopted, summary.Partial, summary.RepoOnly, summary.NotFound, summary.Errored)
+	e := summary.Enrichment
+	fmt.Fprintf(w, "  LFX lookups: attempted=%d matched=%d ambiguous=%d unmatched=%d errored=%d\n",
+		e.Attempted, e.Matched, e.Ambiguous, e.Unmatched, e.Errored)
+	a := summary.AutoAdd
+	fmt.Fprintf(w, "  Auto-add: candidates=%d created=%d linked=%d would_create=%d would_link=%d skipped_foundation=%d skipped_invalid=%d errored=%d\n",
+		a.Candidates, a.CreatedMaintainers, a.LinkedMaintainers, a.WouldCreateMaintainers, a.WouldLinkMaintainers,
+		a.SkippedFoundationMissing, a.SkippedInvalidMaintainers, a.Errored)
+	for _, warning := range summary.WarningSummaries {
+		fmt.Fprintf(w, "  warning: %s\n", warning)
+	}
+	for _, msg := range summary.ErrorSummaries {
+		fmt.Fprintf(w, "  error: %s\n", msg)
+	}
 }
 
 func parseFlags() syncConfig {
@@ -218,6 +292,7 @@ func parseFlags() syncConfig {
 	flag.BoolVar(&cfg.WriteGist, "write-gist", false, "write a public gist containing the dot-project Markdown report")
 	flag.StringVar(&cfg.GistID, "gist-id", "", "existing gist ID to update; leave empty to create a new public gist")
 	flag.StringVar(&cfg.GistFilename, "gist-filename", "dot-project-repos.md", "filename for the dot-project Markdown gist")
+	flag.StringVar(&cfg.Project, "project", "", "sync only this project (name or numeric ID) for an interactive run; applies LFX enrichment and auto-add to just that project")
 	flag.StringVar(&cfg.GistDescription, "gist-description", "maintainer-d dot-project repository report", "description for the dot-project Markdown gist")
 	flag.Parse()
 	return cfg
@@ -316,10 +391,14 @@ func buildAutoAdder(store *db.SQLStore, cfg syncConfig, foundation *dotproject.F
 	}
 }
 
-func buildLFXEnricher(store *db.SQLStore, client lfx.UserSearcher) dotproject.MaintainerEnricher {
-	enrichAll := strings.EqualFold(strings.TrimSpace(os.Getenv("LFX_ENRICH_ALL_MAINTAINERS")), "true")
+// buildLFXEnricher configures LFX enrichment. singleProject runs look up every
+// managed maintainer of that project: the fleet-wide enrich-all sweep is
+// disabled and the default lookup cap is lifted, since both exist to bound a
+// whole-fleet run. LFX_MAX_LOOKUPS still applies when set explicitly.
+func buildLFXEnricher(store *db.SQLStore, client lfx.UserSearcher, singleProject bool) dotproject.MaintainerEnricher {
+	enrichAll := !singleProject && strings.EqualFold(strings.TrimSpace(os.Getenv("LFX_ENRICH_ALL_MAINTAINERS")), "true")
 	defaultMaxLookups := 100
-	if enrichAll {
+	if enrichAll || singleProject {
 		defaultMaxLookups = 0
 	}
 	maxLookups := max(envInt("LFX_MAX_LOOKUPS", defaultMaxLookups), 0)

@@ -24,6 +24,24 @@ spec:
           ports:
             - name: http
               containerPort: 8000
+          env:
+            # LFX M2M client for project-scoped syncs, shared with the
+            # dot-project-sync CronJob. Only these two keys are referenced:
+            # envFrom of maintainerd-server-env would also expose its other
+            # keys to this workload. optional so the pod still starts if they
+            # are removed; syncs then report that LFX is not configured.
+            - name: LFX_CLIENT_ID
+              valueFrom:
+                secretKeyRef:
+                  name: maintainerd-server-env
+                  key: LFX_CLIENT_ID
+                  optional: true
+            - name: LFX_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: maintainerd-server-env
+                  key: LFX_CLIENT_SECRET
+                  optional: true
           envFrom:
             - secretRef:
                 name: maintainerd-web-bff-env

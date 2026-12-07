@@ -7,9 +7,11 @@ import (
 	"time"
 
 	"maintainerd/dotproject"
+	"maintainerd/model"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 func setLFXCredentialEnv(t *testing.T, token, clientID, clientSecret string) {
@@ -229,4 +231,26 @@ func TestBuildStartAuditEvent(t *testing.T) {
 	assert.Equal(t, true, config["write_gist"])
 	assert.Equal(t, "abc123", config["gist_id"])
 	assert.Equal(t, "dot-project-repos.md", config["gist_filename"])
+}
+
+func TestFindProjectByNameOrID(t *testing.T) {
+	t.Parallel()
+
+	projects := []model.Project{
+		{Model: gorm.Model{ID: 7}, Name: "Volcano"},
+		{Model: gorm.Model{ID: 12}, Name: "Cilium"},
+	}
+
+	byName, err := findProject(projects, " cilium ")
+	require.NoError(t, err)
+	assert.Equal(t, uint(12), byName.ID, "names match case-insensitively")
+
+	byID, err := findProject(projects, "7")
+	require.NoError(t, err)
+	assert.Equal(t, "Volcano", byID.Name)
+
+	_, err = findProject(projects, "nope")
+	require.ErrorContains(t, err, `"nope"`)
+	_, err = findProject(projects, "  ")
+	require.Error(t, err)
 }

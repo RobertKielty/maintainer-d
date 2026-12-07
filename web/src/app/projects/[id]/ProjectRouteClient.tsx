@@ -72,6 +72,8 @@ type ProjectDetail = {
   id: number;
   name: string;
   maturity: string;
+  lfxLastSyncAt?: string | null;
+  lfxLastSyncStatus?: "succeeded" | "failed" | "";
   parentProjectId?: number | null;
   legacyMaintainerRef?: string;
   dotProjectRepoRef?: string;
@@ -180,6 +182,8 @@ const projectDataHasChanged = (current: ProjectDetail | null, next: ProjectDetai
     current.id !== next.id ||
     current.name !== next.name ||
     current.maturity !== next.maturity ||
+    current.lfxLastSyncAt !== next.lfxLastSyncAt ||
+    current.lfxLastSyncStatus !== next.lfxLastSyncStatus ||
     current.parentProjectId !== next.parentProjectId ||
     current.legacyMaintainerRef !== next.legacyMaintainerRef ||
     current.dotProjectRepoRef !== next.dotProjectRepoRef ||
@@ -563,6 +567,44 @@ export default function ProjectRouteClient({ children }: ProjectRouteClientProps
                 activeSection={section}
                 sectionNavItems={sectionNavItems}
                 hideSectionMenu={false}
+                lfxLastSyncAt={project.lfxLastSyncAt}
+                lfxLastSyncStatus={project.lfxLastSyncStatus}
+                onRunLfxSync={async () => {
+                  if (!projectId) {
+                    return;
+                  }
+                  const start = await fetch(`${apiBaseUrl}/projects/${projectId}/lfx-sync`, {
+                    method: "POST",
+                    credentials: "include",
+                  });
+                  if (start.status === 409) {
+                    throw new Error("An LFX Sync is already running for this project");
+                  }
+                  if (start.status === 503) {
+                    throw new Error("LFX is not configured on this server");
+                  }
+                  if (!start.ok) {
+                    throw new Error("Unable to start LFX Sync");
+                  }
+                  const started = (await start.json()) as { id: string };
+                  // The sync runs server-side; poll its run until it finishes
+                  // (the server stops it after 10 minutes).
+                  let run: { status: string; error?: string } = { status: "running" };
+                  for (let attempt = 0; attempt < 330 && run.status === "running"; attempt += 1) {
+                    await new Promise((resolve) => setTimeout(resolve, 2000));
+                    const poll = await fetch(`${apiBaseUrl}/lfx/enrichment/runs/${started.id}`, {
+                      credentials: "include",
+                    });
+                    if (!poll.ok) {
+                      throw new Error("Lost track of the LFX Sync; refresh to see its result");
+                    }
+                    run = (await poll.json()) as { status: string; error?: string };
+                  }
+                  await handleRefresh();
+                  if (run.status === "failed") {
+                    throw new Error(run.error || "LFX Sync failed");
+                  }
+                }}
                 onUpdateMaturity={async (next) => {
                   if (!projectId) {
                     return;

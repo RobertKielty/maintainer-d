@@ -317,6 +317,31 @@
   box-shadow: 0 6px 14px rgba(214, 34, 147, 0.35);
 }
 
+.transitionButton:disabled {
+  opacity: 0.6;
+  cursor: progress;
+  box-shadow: none;
+}
+
+.headerActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.syncError {
+  flex-basis: 100%;
+  text-align: right;
+  color: #b42318;
+  font-size: 12px;
+}
+
+[data-theme="dark"] .syncError {
+  color: #ff8a8a;
+}
+
 .modalOverlay {
   position: fixed;
   inset: 0;

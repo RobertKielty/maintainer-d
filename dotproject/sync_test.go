@@ -749,3 +749,60 @@ func TestSyncProjectLeavesTeamsUntouchedWhenAutoAddFails(t *testing.T) {
 	require.True(t, ok)
 	assert.Nil(t, persisted.teams, "a failed auto-add must not reconcile teams")
 }
+
+func TestSyncOneReturnsSummaryForTheChosenProject(t *testing.T) {
+	t.Parallel()
+
+	store := teamsSyncStore()
+	discoverer := &fakeDiscoveryRunner{results: map[uint]*DiscoveryResult{5: teamsDiscoveryResult()}}
+	syncer := &Syncer{
+		Store:      store,
+		Discoverer: discoverer,
+		Enricher:   fakeMaintainerEnricher{summary: EnrichmentSummary{Attempted: 2, Matched: 2}},
+		AutoAdder:  fakeMaintainerAutoAdder{},
+	}
+
+	summary, err := syncer.SyncOne(context.Background(), model.Project{Model: gorm.Model{ID: 5}, Name: "Volcano", GitHubOrg: "volcano-sh"})
+	require.NoError(t, err)
+
+	assert.Equal(t, 1, summary.Total)
+	assert.Equal(t, 1, summary.Synced)
+	assert.Equal(t, 1, summary.Adopted)
+	assert.Equal(t, 2, summary.Enrichment.Matched)
+	assert.Len(t, discoverer.seen, 1, "only the chosen project is discovered")
+	assert.Contains(t, store.persisted, uint(5))
+}
+
+func TestSyncOneReportsFailureWithPartialCounters(t *testing.T) {
+	t.Parallel()
+
+	store := teamsSyncStore()
+	syncer := &Syncer{
+		Store:      store,
+		Discoverer: &fakeDiscoveryRunner{results: map[uint]*DiscoveryResult{7: teamsDiscoveryResult()}},
+		Enricher:   fakeMaintainerEnricher{summary: EnrichmentSummary{Attempted: 1, Matched: 1}, err: errors.New("LFX Platform returned 500")},
+	}
+
+	summary, err := syncer.SyncOne(context.Background(), model.Project{Model: gorm.Model{ID: 7}, Name: "Volcano", GitHubOrg: "volcano-sh"})
+	require.Error(t, err)
+	assert.Equal(t, 1, summary.Errored)
+	assert.Equal(t, 0, summary.Synced)
+	assert.Equal(t, 1, summary.Enrichment.Matched, "work done before the failure is still reported")
+	require.Len(t, summary.ErrorSummaries, 1)
+	assert.Contains(t, summary.ErrorSummaries[0], "Volcano")
+}
+
+func TestSyncOneRefusesArchivedAndExcludedProjects(t *testing.T) {
+	t.Parallel()
+
+	discoverer := &fakeDiscoveryRunner{}
+	syncer := &Syncer{Store: &fakeSyncStore{}, Discoverer: discoverer}
+
+	_, err := syncer.SyncOne(context.Background(), model.Project{Model: gorm.Model{ID: 1}, Name: "Old", Maturity: model.Archived})
+	require.ErrorContains(t, err, "archived")
+
+	_, err = syncer.SyncOne(context.Background(), model.Project{Model: gorm.Model{ID: 2}, Name: "maintainer-d"})
+	require.ErrorContains(t, err, "excluded")
+
+	assert.Empty(t, discoverer.seen, "a refused project must not reach GitHub")
+}

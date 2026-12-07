@@ -189,6 +189,9 @@ type ProjectReconciliationCardProps = {
   updatedAt?: string | null;
   updatedBy?: string | null;
   updatedAuditId?: number | null;
+  lfxLastSyncAt?: string | null;
+  lfxLastSyncStatus?: "succeeded" | "failed" | "";
+  onRunLfxSync?: () => Promise<void>;
   onUpdateMaturity?: (next: string) => Promise<void>;
   onRefresh?: () => void;
   isRefreshing?: boolean;
@@ -323,10 +326,12 @@ export default function ProjectReconciliationCard({
   maintainers,
   teams = [],
   adopted = false,
-  createdAt,
   updatedAt,
   updatedBy,
   updatedAuditId,
+  lfxLastSyncAt,
+  lfxLastSyncStatus,
+  onRunLfxSync,
   onUpdateMaturity,
   onRefresh,
   isRefreshing,
@@ -517,6 +522,8 @@ export default function ProjectReconciliationCard({
   const [maturityModalOpen, setMaturityModalOpen] = useState(false);
   const [maturitySaving, setMaturitySaving] = useState(false);
   const [maturityError, setMaturityError] = useState<string | null>(null);
+  const [lfxSyncRunning, setLfxSyncRunning] = useState(false);
+  const [lfxSyncError, setLfxSyncError] = useState<string | null>(null);
   const [fossaInvites, setFossaInvites] = useState<FossaInviteSummary[]>([]);
   const [fossaInviteStatus, setFossaInviteStatus] = useState<"idle" | "loading" | "ready">("idle");
   const [fossaInviteError, setFossaInviteError] = useState<string | null>(null);
@@ -1900,7 +1907,11 @@ export default function ProjectReconciliationCard({
               <p className={styles.subTitle}>{maturity || "—"}</p>
             </div>
             <div className={styles.meta}>
-              <span className={styles.metaItem}>Imported from google worksheet on {formatDate(createdAt)}</span>
+              <span className={styles.metaItem}>
+                {lfxLastSyncAt
+                  ? `Last LFX Sync ${formatDateTime(lfxLastSyncAt)}${lfxLastSyncStatus === "failed" ? " (failed)" : ""}`
+                  : "LFX Sync has not been run"}
+              </span>
               <span className={styles.metaItem}>Last edited {formatDate(updatedAt)}</span>
               {updatedBy ? (
                 <span className={styles.metaItem}>
@@ -1915,18 +1926,41 @@ export default function ProjectReconciliationCard({
                 </span>
               ) : null}
             </div>
-            {canEdit && onUpdateMaturity && allowedTransitions.length > 0 ? (
-              <button
-                className={styles.transitionButton}
-                type="button"
-                onClick={() => {
-                  setMaturityModalOpen(true);
-                  setMaturityError(null);
-                }}
-              >
-                MOVE LEVEL
-              </button>
-            ) : null}
+            <div className={styles.headerActions}>
+              {canEdit && onRunLfxSync ? (
+                <button
+                  className={styles.transitionButton}
+                  type="button"
+                  disabled={lfxSyncRunning}
+                  onClick={async () => {
+                    setLfxSyncRunning(true);
+                    setLfxSyncError(null);
+                    try {
+                      await onRunLfxSync();
+                    } catch (err) {
+                      setLfxSyncError(err instanceof Error ? err.message : "LFX Sync failed");
+                    } finally {
+                      setLfxSyncRunning(false);
+                    }
+                  }}
+                >
+                  {lfxSyncRunning ? "SYNCING…" : "LFX SYNC"}
+                </button>
+              ) : null}
+              {canEdit && onUpdateMaturity && allowedTransitions.length > 0 ? (
+                <button
+                  className={styles.transitionButton}
+                  type="button"
+                  onClick={() => {
+                    setMaturityModalOpen(true);
+                    setMaturityError(null);
+                  }}
+                >
+                  MOVE LEVEL
+                </button>
+              ) : null}
+              {lfxSyncError ? <div className={styles.syncError}>{lfxSyncError}</div> : null}
+            </div>
           </div>
 
         </div>

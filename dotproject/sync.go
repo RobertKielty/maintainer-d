@@ -206,23 +206,65 @@ func (s *Syncer) SyncAll(ctx context.Context) (SyncSummary, error) {
 		if gistReportRow != nil && strings.TrimSpace(gistReportRow.Warning) != "" {
 			summary.recordWarning(projectLabel(project), gistReportRow.Warning)
 		}
-		summary.Synced++
-		switch status {
-		case AdoptionStatusNotFound:
-			summary.NotFound++
-		case AdoptionStatusAdopted:
-			summary.Adopted++
-		case AdoptionStatusPartial:
-			summary.Partial++
-		case AdoptionStatusRepoOnly:
-			summary.RepoOnly++
-		}
+		summary.recordSynced(status)
 	}
 	s.reportSyncProgress(SyncProgress{
 		TotalProjects:     totalProjects,
 		ProjectsProcessed: processed,
 		CurrentProject:    "",
 	})
+	return summary, nil
+}
+
+// recordSynced counts one successfully synced project under its adoption status.
+func (s *SyncSummary) recordSynced(status string) {
+	s.Synced++
+	switch status {
+	case AdoptionStatusNotFound:
+		s.NotFound++
+	case AdoptionStatusAdopted:
+		s.Adopted++
+	case AdoptionStatusPartial:
+		s.Partial++
+	case AdoptionStatusRepoOnly:
+		s.RepoOnly++
+	}
+}
+
+// SyncOne runs the full sync (discovery, LFX enrichment, auto-add, team
+// reconciliation) for a single, explicitly chosen project and returns the same
+// summary shape as SyncAll, covering just that project. It is the entry point
+// for interactive runs, e.g. right after a project is added or to pick up
+// maintainer changes since. Unlike SyncAll, a project that cannot be synced
+// (archived, excluded) or that fails is returned as an error rather than
+// counted, so the operator sees the reason immediately. Counters for work done
+// before a failure are still populated in the returned summary.
+func (s *Syncer) SyncOne(ctx context.Context, project model.Project) (SyncSummary, error) {
+	if s == nil || s.Store == nil || s.Discoverer == nil {
+		return SyncSummary{}, fmt.Errorf("dot-project syncer store and discoverer are required")
+	}
+	label := projectLabel(project)
+	if !shouldSyncProject(project) {
+		if isArchivedProject(project) {
+			return SyncSummary{}, fmt.Errorf("%s is archived and is not synced", label)
+		}
+		return SyncSummary{}, fmt.Errorf("%s is excluded from dot-project sync", label)
+	}
+	summary := SyncSummary{Loaded: 1, Total: 1}
+	s.reportSyncProgress(SyncProgress{TotalProjects: 1, ProjectsProcessed: 0, CurrentProject: label})
+	status, enrichment, autoAdd, gistReportRow, err := s.syncProject(ctx, project)
+	summary.Enrichment.add(enrichment)
+	summary.AutoAdd.add(autoAdd)
+	if gistReportRow != nil {
+		summary.GistReportRows = append(summary.GistReportRows, *gistReportRow)
+		summary.recordWarning(label, gistReportRow.Warning)
+	}
+	if err != nil {
+		summary.Errored++
+		summary.recordError(label, err)
+		return summary, err
+	}
+	summary.recordSynced(status)
 	return summary, nil
 }
 

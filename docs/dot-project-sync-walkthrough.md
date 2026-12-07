@@ -74,6 +74,35 @@ source:
 - `-foundation-csv-ref`, default `main`
 - `-foundation-csv-path`, default `project-maintainers.csv`
 
+## Single-Project (Interactive) Runs
+
+`-project <name|id>` limits the run to one project, for use when a project has
+just been added or to pick up maintainer changes made since it was added:
+
+```bash
+LFX_AUTH_TOKEN="$(lfx auth token)" MD_DB_DSN=... GITHUB_API_TOKEN=... \
+  go run ./cmd/dot-project-sync -project volcano
+```
+
+It runs the same pipeline as the batch job (`.project` discovery, LFX
+enrichment, auto-add, team reconciliation) through `Syncer.SyncOne`, and
+differs in these ways:
+
+- The project is resolved before any GitHub or LFX call; a name matches
+  case-insensitively, a number matches the project ID.
+- Every managed maintainer of the project is looked up in LFX: the default
+  `LFX_MAX_LOOKUPS` cap and `LFX_ENRICH_ALL_MAINTAINERS` sweep do not apply
+  (an explicit `LFX_MAX_LOOKUPS` still does).
+- The default timeout is 10 minutes (`DOT_PROJECT_SYNC_TIMEOUT` overrides).
+- Archived and excluded projects, and any failure, exit non-zero with the
+  reason instead of being counted in a summary.
+- `-write-gist` is rejected: the gist is the fleet-wide report.
+- A per-project report is printed to stdout, and the usual start/finish audit
+  rows are written with `project` recorded in the config.
+
+Pass `-auto-add-maintainers=false` to preview what auto-add would create or
+link without writing.
+
 With the defaults, the command runs in dry-run mode for auto-add. It will report
 would-create and would-link candidates but will not write maintainer/project
 links.

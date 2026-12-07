@@ -117,8 +117,11 @@ type server struct {
 	githubClient                func(ctx context.Context, token string) *github.Client
 	lfxRuns                     *lfxEnrichmentRunStore
 	newLFXClient                func(token, acl string, delay, timeout time.Duration) lfxEnrichmentClient
-	fossaTeamCacheMu            sync.RWMutex
-	fossaTeamCache              map[uint]cachedFossaTeam
+	// newLFXM2MClient builds the server-side M2M LFX client used by
+	// project-scoped syncs; nil means the env-configured default.
+	newLFXM2MClient  func(ctx context.Context, delay, timeout time.Duration) (lfxEnrichmentClient, error)
+	fossaTeamCacheMu sync.RWMutex
+	fossaTeamCache   map[uint]cachedFossaTeam
 }
 
 type cachedFossaTeam struct {
@@ -670,6 +673,9 @@ type projectCreateResponse struct {
 	Maturity  string    `json:"maturity"`
 	GitHubOrg string    `json:"githubOrg"`
 	CreatedAt time.Time `json:"createdAt"`
+	// LFXSyncRunID identifies the background LFX sync started for the new
+	// project; empty when none was started (e.g. no M2M credential).
+	LFXSyncRunID string `json:"lfxSyncRunId,omitempty"`
 }
 
 type maintainerSummary struct {
@@ -776,6 +782,10 @@ type projectDetailResponse struct {
 	DeletedAt                          *time.Time                     `json:"deletedAt,omitempty"`
 	UpdatedBy                          string                         `json:"updatedBy,omitempty"`
 	UpdatedAuditID                     *uint                          `json:"updatedAuditId,omitempty"`
+	// LFXLastSyncAt/Status come from the project's latest LFX sync audit row
+	// (succeeded or failed); absent when the project has never had one.
+	LFXLastSyncAt     *time.Time `json:"lfxLastSyncAt,omitempty"`
+	LFXLastSyncStatus string     `json:"lfxLastSyncStatus,omitempty"`
 }
 
 type dotProjectSyncStateResponse struct {
@@ -1225,6 +1235,10 @@ func (s *server) handleProject(w http.ResponseWriter, r *http.Request) {
 		s.handleDotProjectPullRequest(w, r)
 		return
 	}
+	if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/lfx-sync") {
+		s.handleProjectLFXSync(w, r)
+		return
+	}
 	if r.Method == http.MethodPatch {
 		if strings.HasSuffix(r.URL.Path, "/maturity") {
 			s.handleProjectMaturityUpdate(w, r)
@@ -1518,6 +1532,7 @@ func (s *server) handleProject(w http.ResponseWriter, r *http.Request) {
 		UpdatedBy:                 updatedBy,
 		UpdatedAuditID:            updatedAuditID,
 	}
+	response.LFXLastSyncAt, response.LFXLastSyncStatus = s.lastProjectLFXSync(project.ID)
 
 	maintainerRef := strings.TrimSpace(project.LegacyMaintainerRef)
 	if maintainerRef != "" {
@@ -1753,13 +1768,23 @@ func (s *server) handleProjectCreate(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.invalidateOnboardingCache()
+	// Bring in the managed maintainers from the project's .project repo. The
+	// project already exists, so a failure to start the sync is logged and
+	// never fails the create; staff can re-run it from the project page.
+	syncRunID := ""
+	if run, err := s.startProjectLFXSync(project, projectLFXTriggerCreate, session.Login, staffID); err != nil {
+		s.logger.Printf("web-bff: create project %d: LFX sync not started: %v", project.ID, err)
+	} else {
+		syncRunID = run.ID
+	}
 	w.Header().Set(headerContentType, contentTypeJSON)
 	if err := json.NewEncoder(w).Encode(projectCreateResponse{
-		ID:        project.ID,
-		Name:      project.Name,
-		Maturity:  string(project.Maturity),
-		GitHubOrg: project.GitHubOrg,
-		CreatedAt: project.CreatedAt,
+		ID:           project.ID,
+		Name:         project.Name,
+		Maturity:     string(project.Maturity),
+		GitHubOrg:    project.GitHubOrg,
+		CreatedAt:    project.CreatedAt,
+		LFXSyncRunID: syncRunID,
 	}); err != nil {
 		s.logger.Printf("web-bff: create project encode error: %v", err)
 	}
@@ -4877,6 +4902,8 @@ type lfxEnrichmentRun struct {
 	SkippedRecent        int                    `json:"skippedRecent"`
 	SkippedLimit         int                    `json:"skippedLimit"`
 	AutoAddAuditFailures int                    `json:"autoAddAuditFailures,omitempty"`
+	ProjectID            uint                   `json:"projectId,omitempty"`
+	ProjectName          string                 `json:"projectName,omitempty"`
 	WriteGist            bool                   `json:"writeGist"`
 	GistID               string                 `json:"gistId,omitempty"`
 	GistURL              string                 `json:"gistUrl,omitempty"`
@@ -4898,9 +4925,27 @@ func newLFXEnrichmentRunStore() *lfxEnrichmentRunStore {
 	}
 }
 
+// CreateExclusive stores run unless a run for the same project is still
+// running, in which case it reports false. The check and the insert share one
+// lock so two requests cannot both start a sync of the same project.
+func (s *lfxEnrichmentRunStore) CreateExclusive(run *lfxEnrichmentRun) (lfxEnrichmentRun, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, existing := range s.runs {
+		if existing.ProjectID == run.ProjectID && existing.Status == lfxRunRunning {
+			return lfxEnrichmentRun{}, false
+		}
+	}
+	return s.createLocked(run), true
+}
+
 func (s *lfxEnrichmentRunStore) Create(run *lfxEnrichmentRun) lfxEnrichmentRun {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.createLocked(run)
+}
+
+func (s *lfxEnrichmentRunStore) createLocked(run *lfxEnrichmentRun) lfxEnrichmentRun {
 	s.nextID++
 	run.ID = strconv.FormatUint(s.nextID, 10)
 	copy := *run
@@ -5735,6 +5780,10 @@ func lfxRequestDelay(requestsPerSecond float64) (float64, time.Duration, error) 
 }
 
 func newLFXEnrichmentClient(token, acl string, delay, timeout time.Duration) lfxEnrichmentClient {
+	return newLFXHTTPClient(token, acl, delay, timeout)
+}
+
+func newLFXHTTPClient(token, acl string, delay, timeout time.Duration) *lfx.Client {
 	if timeout <= 0 {
 		timeout = 30 * time.Second
 	}
