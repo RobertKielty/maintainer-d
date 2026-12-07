@@ -726,6 +726,10 @@ type fossaInviteIneligibleSummary struct {
 	Email  string   `json:"email"`
 	Reason string   `json:"reason"`
 	Teams  []string `json:"teams"`
+	// MissingEmail and OnManagedTeam are the two facts behind the web app's
+	// "no email" copy list, so it never has to parse Reason.
+	MissingEmail  bool `json:"missingEmail"`
+	OnManagedTeam bool `json:"onManagedTeam"`
 }
 
 type fossaInviteCandidateSummary struct {
@@ -6728,12 +6732,14 @@ func classifyIneligibleMaintainers(maintainers []model.Maintainer, projectStandi
 	results := make([]fossaInviteIneligibleSummary, 0)
 	for _, m := range maintainers {
 		var reasons []string
-		if projectStandings[m.ID] != model.StandingActive {
+		onManagedTeam := projectStandings[m.ID] == model.StandingActive
+		if !onManagedTeam {
 			reasons = append(reasons, "Not on a managed team")
 		}
 		email := strings.TrimSpace(m.Email)
 		github := strings.TrimSpace(m.GitHubAccount)
-		if email == "" || strings.EqualFold(email, "EMAIL_MISSING") {
+		missingEmail := email == "" || strings.EqualFold(email, "EMAIL_MISSING")
+		if missingEmail {
 			reasons = append(reasons, "Missing email")
 		}
 		if github == "" || strings.EqualFold(github, "GITHUB_MISSING") {
@@ -6753,6 +6759,9 @@ func classifyIneligibleMaintainers(maintainers []model.Maintainer, projectStandi
 			Email:  email,
 			Reason: strings.Join(reasons, ", "),
 			Teams:  teamNamesFor(teamNames, m.ID),
+
+			MissingEmail:  missingEmail,
+			OnManagedTeam: onManagedTeam,
 		})
 	}
 	return results

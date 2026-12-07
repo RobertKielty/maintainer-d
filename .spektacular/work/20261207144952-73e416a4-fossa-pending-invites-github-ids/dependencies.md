@@ -1,0 +1,8 @@
+- **Existing FOSSA invitation and ineligibility data (internal).** The project page already loads pending invitations, maintainers and the ineligible list; the plan reads them as they are. The ineligible summary gains two booleans (the only backend change).
+- **Maintainer page route (internal).** The handle links to it; no change.
+- **Theme variables in the global stylesheet (internal).** New theme-aware variables are added; existing ones are reused.
+- **Next.js image handling and GitHub public avatars (external).** Photos come from GitHub's public avatar address, already allowed and used on the maintainer page; no new library or configuration expected.
+- **Browser clipboard API (external).** Used for copying; no library.
+- **Cucumber + Playwright BDD and node:test (test tooling).** Existing; the FOSSA license-checker feature and steps are extended.
+- **Prior work.** The project-scoped LFX sync (already merged and deployed) fills emails onto maintainer records, which the no-email list relies on. Nothing must land before this plan starts.
+- **Design documents this plan was built on: none.**

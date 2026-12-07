@@ -1,0 +1,66 @@
+.wrapper {
+  position: relative;
+  display: inline-flex;
+}
+
+.button {
+  border: 1px solid var(--md-border-strong);
+  border-radius: 999px;
+  padding: 2px 8px;
+  background: var(--md-surface);
+  color: var(--md-card-text-strong);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.4;
+  cursor: pointer;
+}
+
+.button:hover,
+.button:focus-visible {
+  background: var(--md-surface-strong);
+}
+
+.button:focus-visible {
+  outline: 2px solid var(--md-link-blue);
+  outline-offset: 2px;
+}
+
+.button[aria-disabled="true"] {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.hint {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 20;
+  width: max-content;
+  max-width: 240px;
+  pointer-events: none;
+  opacity: 0;
+  border: 1px solid var(--md-border);
+  border-radius: 8px;
+  padding: 5px 8px;
+  background: var(--md-card-text-strong);
+  color: var(--md-card-bg);
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: none;
+  white-space: normal;
+  transition: opacity 120ms ease;
+}
+
+.wrapper:hover .hint,
+.wrapper:focus-within .hint {
+  opacity: 1;
+}
+
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}

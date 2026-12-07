@@ -40,4 +40,4 @@ implement:
         enabled: true
 repos:
     - name: maintainer-d
-      location: /home/rk/maintainer-d/.spektacular
+      location: .

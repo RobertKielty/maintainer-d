@@ -13,6 +13,11 @@ import styles from "./ProjectReconciliationCard.module.css";
 import ProjectDiffControl from "./ProjectDiffControl";
 import ProjectAddMaintainerModal from "./ProjectAddMaintainerModal";
 import DotProjectMaintainerFileViewer from "./DotProjectMaintainerFileViewer";
+import MaintainerIdentityCard from "./MaintainerIdentityCard";
+import CopyHandlesButton from "./CopyHandlesButton";
+import { handlesToClipboardText } from "../utils/githubHandles";
+import { managedTeamNames, teamListLabel, teamStandings } from "../utils/teamStandings";
+import { canOfferRecheck, ineligibilityReason, resendTime } from "../utils/ineligibility";
 
 type MaintainerSummary = {
   id: number;
@@ -67,6 +72,8 @@ type FossaInviteIneligibleSummary = {
   email: string;
   reason: string;
   teams: string[];
+  missingEmail?: boolean;
+  onManagedTeam?: boolean;
 };
 
 type FossaInviteCandidateSummary = {
@@ -232,6 +239,10 @@ const formatDate = (value?: string | null) => {
   const year = parsed.getFullYear();
   return `${weekday} ${month} ${day} ${year}`;
 };
+
+// Every member of the CNCF FOSSA team is added as a team admin today; the role
+// column and its sort both read it from here so they cannot disagree.
+const fossaRoleFor = (_member: unknown) => "Team Admin";
 
 const formatDateTime = (value?: string | null) => {
   if (!value) {
@@ -524,6 +535,29 @@ export default function ProjectReconciliationCard({
   const [maturityError, setMaturityError] = useState<string | null>(null);
   const [lfxSyncRunning, setLfxSyncRunning] = useState(false);
   const [lfxSyncError, setLfxSyncError] = useState<string | null>(null);
+  // now ticks every 30 seconds so the re-check button appears once the last
+  // sync is more than 10 minutes old, without a reload.
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(new Date()), 30_000);
+    return () => clearInterval(timer);
+  }, []);
+  // runLfxSync is the one handler behind the header LFX SYNC button and the
+  // re-check button on a no-email reason, sharing the running and error state.
+  const runLfxSync = useCallback(async () => {
+    if (!onRunLfxSync) {
+      return;
+    }
+    setLfxSyncRunning(true);
+    setLfxSyncError(null);
+    try {
+      await onRunLfxSync();
+    } catch (err) {
+      setLfxSyncError(err instanceof Error ? err.message : "LFX Sync failed");
+    } finally {
+      setLfxSyncRunning(false);
+    }
+  }, [onRunLfxSync]);
   const [fossaInvites, setFossaInvites] = useState<FossaInviteSummary[]>([]);
   const [fossaInviteStatus, setFossaInviteStatus] = useState<"idle" | "loading" | "ready">("idle");
   const [fossaInviteError, setFossaInviteError] = useState<string | null>(null);
@@ -629,7 +663,7 @@ export default function ProjectReconciliationCard({
         return direction * (a.email || "").localeCompare(b.email || "");
       }
       if (fossaTeamSort.key === "role") {
-        return direction * "Team Admin".localeCompare("Team Admin");
+        return direction * fossaRoleFor(a).localeCompare(fossaRoleFor(b));
       }
       return direction * (a.name || a.github || "").localeCompare(b.name || b.github || "");
     });
@@ -773,9 +807,47 @@ export default function ProjectReconciliationCard({
     (invite: FossaInviteSummary) => {
       const byId = invite.maintainerId ? projectTeamsByMaintainerId.get(invite.maintainerId) : undefined;
       const teamsForInvite = byId ?? projectTeamsByEmail.get(invite.email.trim().toLowerCase()) ?? [];
-      return teamsForInvite.join(", ");
+      return managedTeamNames(teamStandings(teamsForInvite, teams)).join(", ");
     },
-    [projectTeamsByEmail, projectTeamsByMaintainerId]
+    [projectTeamsByEmail, projectTeamsByMaintainerId, teams]
+  );
+
+  // invitePerson resolves an invitation to the person it was sent to, from the
+  // lists this page already holds: by maintainer id first, then by email.
+  const invitePerson = useCallback(
+    (invite: FossaInviteSummary) => {
+      const everyone: { id: number; name: string; github: string; email?: string }[] = [
+        ...fossaTeamMembers,
+        ...fossaInviteIneligible,
+        ...fossaInviteCandidates,
+        ...maintainers,
+      ];
+      if (invite.maintainerId) {
+        const byId = everyone.find((person) => person.id === invite.maintainerId && person.github);
+        if (byId) return byId;
+      }
+      const email = invite.email.trim().toLowerCase();
+      return email ? everyone.find((person) => (person.email || "").trim().toLowerCase() === email) : undefined;
+    },
+    [fossaInviteCandidates, fossaInviteIneligible, fossaTeamMembers, maintainers]
+  );
+
+  const pendingInviteHandlesText = useMemo(
+    () => handlesToClipboardText(pendingInvites.map((invite) => ({ handle: invitePerson(invite)?.github }))),
+    [invitePerson, pendingInvites]
+  );
+
+  // Managed-team maintainers whose record still has no email (after any LFX
+  // sync) and who have a GitHub handle: the people to tell, on the onboarding
+  // issue, that no email was found in their LFX profile.
+  const noEmailHandlesText = useMemo(
+    () =>
+      handlesToClipboardText(
+        fossaInviteIneligible
+          .filter((person) => person.missingEmail && person.onManagedTeam)
+          .map((person) => ({ handle: person.github }))
+      ),
+    [fossaInviteIneligible]
   );
 
   const bffBaseUrl = useMemo(() => {
@@ -1451,18 +1523,17 @@ export default function ProjectReconciliationCard({
                                 className={styles.sortButton}
                                 onClick={() => toggleSort(fossaTeamSort, setFossaTeamSort, "name")}
                               >
-                                {sortLabel("Maintainer Name", fossaTeamSort, "name")}
+                                {sortLabel("MAINTAINER", fossaTeamSort, "name")}
                               </button>
                             </th>
-                            <th>GitHub</th>
-                            <th>PROJECT TEAM</th>
+                            <th>CNCF PROJECT TEAM</th>
                             <th>
                               <button
                                 type="button"
                                 className={styles.sortButton}
                                 onClick={() => toggleSort(fossaTeamSort, setFossaTeamSort, "email")}
                               >
-                                {sortLabel("FOSSA Email", fossaTeamSort, "email")}
+                                {sortLabel("FOSSA EMAIL", fossaTeamSort, "email")}
                               </button>
                             </th>
                             <th>
@@ -1471,10 +1542,9 @@ export default function ProjectReconciliationCard({
                                 className={styles.sortButton}
                                 onClick={() => toggleSort(fossaTeamSort, setFossaTeamSort, "role")}
                               >
-                                {sortLabel("Role", fossaTeamSort, "role")}
+                                {sortLabel("FOSSA ROLE", fossaTeamSort, "role")}
                               </button>
                             </th>
-                            <th>Maintainerd Match</th>
                           </tr>
                         </thead>
                         <tbody>
@@ -1484,38 +1554,20 @@ export default function ProjectReconciliationCard({
                               member.id && member.id > 0
                                 ? `maintainer-${member.id}`
                                 : member.email || member.github || member.name || `member-${index}`;
-                            const matched = member.id && member.id > 0;
+                            const matched = Boolean(member.id && member.id > 0);
                             return (
                               <tr key={rowKey}>
                                 <td>
-                                  {matched ? (
-                                    <Link href={`/maintainers/${member.id}`}>
-                                      {member.name || member.github || "Unknown maintainer"}
-                                    </Link>
-                                  ) : (
-                                    member.name || member.github || "Unknown maintainer"
-                                  )}
+                                  <MaintainerIdentityCard
+                                    name={member.name || member.github || "Unknown maintainer"}
+                                    handle={member.github}
+                                    maintainerId={matched ? member.id : null}
+                                    notInMaintainerD={!matched}
+                                  />
                                 </td>
-                                <td>
-                                  {member.github ? (
-                                    <a
-                                      className={styles.link}
-                                      href={`https://github.com/${member.github}`}
-                                      target="_blank"
-                                      rel="noreferrer"
-                                    >
-                                      {member.github}
-                                    </a>
-                                  ) : matched ? (
-                                    "GitHub missing"
-                                  ) : (
-                                    "—"
-                                  )}
-                                </td>
-                                <td>{matched ? (member.teams || []).join(", ") : ""}</td>
+                                <td>{matched ? teamListLabel(teamStandings(member.teams, teams)) : ""}</td>
                                 <td>{emailMissing ? "Email missing" : member.email}</td>
-                                <td>Team Admin</td>
-                                <td>{matched ? "Matched" : "Unmatched"}</td>
+                                <td>{fossaRoleFor(member)}</td>
                               </tr>
                             );
                           })}
@@ -1563,17 +1615,17 @@ export default function ProjectReconciliationCard({
                                 className={styles.sortButton}
                                 onClick={() => toggleSort(inviteSort, setInviteSort, "name")}
                               >
-                                {sortLabel("Maintainer Name", inviteSort, "name")}
+                                {sortLabel("MAINTAINER", inviteSort, "name")}
                               </button>
                             </th>
-                            <th>PROJECT TEAM</th>
+                            <th>CNCF PROJECT TEAM</th>
                             <th>
                               <button
                                 type="button"
                                 className={styles.sortButton}
                                 onClick={() => toggleSort(inviteSort, setInviteSort, "email")}
                               >
-                                {sortLabel("CNCF Registered Email", inviteSort, "email")}
+                                {sortLabel("CNCF REGISTERED EMAIL", inviteSort, "email")}
                               </button>
                             </th>
                             <th>
@@ -1582,7 +1634,7 @@ export default function ProjectReconciliationCard({
                                 className={styles.sortButton}
                                 onClick={() => toggleSort(inviteSort, setInviteSort, "pending")}
                               >
-                                {sortLabel("Invitation Pending", inviteSort, "pending")}
+                                {sortLabel("INVITATION PENDING", inviteSort, "pending")}
                               </button>
                             </th>
                             <th>
@@ -1591,7 +1643,7 @@ export default function ProjectReconciliationCard({
                                 className={styles.sortButton}
                                 onClick={() => toggleSort(inviteSort, setInviteSort, "sent")}
                               >
-                                {sortLabel("Invite sent on", inviteSort, "sent")}
+                                {sortLabel("SENT ON", inviteSort, "sent")}
                               </button>
                             </th>
                             <th>
@@ -1600,7 +1652,7 @@ export default function ProjectReconciliationCard({
                                 className={styles.sortButton}
                                 onClick={() => toggleSort(inviteSort, setInviteSort, "checked")}
                               >
-                                {sortLabel("Last Checked on", inviteSort, "checked")}
+                                {sortLabel("LAST CHECKED", inviteSort, "checked")}
                               </button>
                             </th>
                             <th>
@@ -1609,7 +1661,7 @@ export default function ProjectReconciliationCard({
                                 className={styles.sortButton}
                                 onClick={() => toggleSort(inviteSort, setInviteSort, "error")}
                               >
-                                {sortLabel("Invite Error", inviteSort, "error")}
+                                {sortLabel("ERROR", inviteSort, "error")}
                               </button>
                             </th>
                           </tr>
@@ -1626,11 +1678,13 @@ export default function ProjectReconciliationCard({
                                 />
                               </td>
                               <td>
-                                <Link href={`/maintainers/${maintainer.id}`}>
-                                  {maintainer.name || maintainer.github || "Unknown maintainer"}
-                                </Link>
+                                <MaintainerIdentityCard
+                                  name={maintainer.name || maintainer.github || "Unknown maintainer"}
+                                  handle={maintainer.github}
+                                  maintainerId={maintainer.id}
+                                />
                               </td>
-                              <td>{(maintainer.teams || []).join(", ")}</td>
+                              <td>{managedTeamNames(teamStandings(maintainer.teams, teams)).join(", ")}</td>
                               <td>{maintainer.email || "Email missing"}</td>
                               <td>{pending ? "Yes" : "No"}</td>
                               <td>{formatDateTime(sentAt)}</td>
@@ -1677,7 +1731,7 @@ export default function ProjectReconciliationCard({
                 ) : null}
                 <div className={styles.tableSection}>
                   <div className={styles.tableHeader}>
-                    <h4 className={styles.tableTitle}>PENDING INVITATIONS</h4>
+                    <h4 className={styles.tableTitle}>FOSSA INVITATIONS SENT AND PENDING</h4>
                     {canEdit ? (
                       <button
                         type="button"
@@ -1713,14 +1767,24 @@ export default function ProjectReconciliationCard({
                     <table className={styles.dataTable}>
                       <thead>
                         <tr>
-                          <th>Maintainer Email</th>
-                          <th>FOSSA TEAM</th>
-                          <th>PROJECT TEAM</th>
-                          <th>Status</th>
-                          <th>Invite sent on</th>
-                          <th>Estimated time of expiry</th>
-                          <th>Last Checked</th>
-                          <th>Error</th>
+                          <th>
+                            <span className={styles.columnHeaderWithAction}>
+                              MAINTAINER
+                              <CopyHandlesButton
+                                text={pendingInviteHandlesText}
+                                label="GitHub handles of every pending invitation"
+                                emptyHint="No pending invitations with a GitHub handle to copy."
+                                testId="copy-pending-invite-handles"
+                              />
+                            </span>
+                          </th>
+                          <th>CNCF PROJECT TEAM</th>
+                          <th>SENT INVITE TO</th>
+                          <th>SENT ON</th>
+                          <th>STATUS</th>
+                          <th>RE-SENT IF NOT ACCEPTED BY</th>
+                          <th>LAST CHECKED</th>
+                          <th>ERROR</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -1739,17 +1803,21 @@ export default function ProjectReconciliationCard({
                         ) : (
                           pendingInvites.map((invite) => {
                             const sentAt = invite.sentAt ?? null;
-                            const expiry =
-                              sentAt && !Number.isNaN(new Date(sentAt).getTime())
-                                ? new Date(new Date(sentAt).getTime() + 72 * 60 * 60 * 1000).toISOString()
-                                : null;
+                            const expiry = resendTime(sentAt);
+                            const person = invitePerson(invite);
                             return (
                               <tr key={invite.id}>
-                                <td>{invite.email}</td>
-                                <td>{invite.fossaTeamName || "FOSSA"}</td>
+                                <td>
+                                  <MaintainerIdentityCard
+                                    name={person?.name || invite.email}
+                                    handle={person?.github}
+                                    maintainerId={person?.id}
+                                  />
+                                </td>
                                 <td>{inviteProjectTeams(invite)}</td>
-                                <td>{inviteStatusLabel(invite)}</td>
+                                <td>{invite.email}</td>
                                 <td>{formatDateTime(sentAt)}</td>
+                                <td>{inviteStatusLabel(invite)}</td>
                                 <td>{formatDateTime(expiry)}</td>
                                 <td>{formatDateTime(invite.lastCheckedAt || null)}</td>
                                 <td>
@@ -1803,27 +1871,69 @@ export default function ProjectReconciliationCard({
                       <table className={styles.dataTable}>
                         <thead>
                           <tr>
-                            <th>Maintainer Name</th>
-                            <th>GitHub</th>
+                            <th>
+                              <span className={styles.columnHeaderWithAction}>
+                                MAINTAINER
+                                <CopyHandlesButton
+                                  text={noEmailHandlesText}
+                                  label="GitHub handles of managed-team maintainers with no email"
+                                  emptyHint="No managed-team maintainers with a GitHub handle are missing an email."
+                                  testId="copy-no-email-handles"
+                                />
+                              </span>
+                            </th>
                             <th>PROJECT TEAM</th>
-                            <th>CNCF Registered Email</th>
-                            <th>Reason</th>
+                            <th>REASON FOR INELIGIBILITY</th>
                           </tr>
                         </thead>
                         <tbody>
-                          {fossaInviteIneligible.map((maintainer) => (
-                            <tr key={maintainer.id}>
-                              <td>
-                                <Link href={`/maintainers/${maintainer.id}`}>
-                                  {maintainer.name || maintainer.github || "Unknown maintainer"}
-                                </Link>
-                              </td>
-                              <td>{maintainer.github || "GitHub missing"}</td>
-                              <td>{(maintainer.teams || []).join(", ")}</td>
-                              <td>{maintainer.email || "Email missing"}</td>
-                              <td>{maintainer.reason}</td>
-                            </tr>
-                          ))}
+                          {fossaInviteIneligible.map((maintainer) => {
+                            const reason = ineligibilityReason(
+                              {
+                                onManagedTeam: Boolean(maintainer.onManagedTeam),
+                                missingEmail:
+                                  maintainer.missingEmail ??
+                                  (!maintainer.email || maintainer.email === "EMAIL_MISSING"),
+                                github: maintainer.github,
+                                lastSyncAt: lfxLastSyncAt,
+                              },
+                              formatDateTime
+                            );
+                            return (
+                              <tr key={maintainer.id}>
+                                <td>
+                                  <MaintainerIdentityCard
+                                    name={maintainer.name || maintainer.github || "Unknown maintainer"}
+                                    handle={maintainer.github}
+                                    maintainerId={maintainer.id}
+                                  />
+                                </td>
+                                <td>{teamListLabel(teamStandings(maintainer.teams, teams))}</td>
+                                <td>
+                                  {reason.text}
+                                  {reason.noEmailOnManagedTeam &&
+                                  canOfferRecheck({
+                                    isStaff: canEdit && Boolean(onRunLfxSync),
+                                    syncRunning: lfxSyncRunning,
+                                    lastSyncAt: lfxLastSyncAt,
+                                    now,
+                                  }) ? (
+                                    <button
+                                      type="button"
+                                      className={styles.inviteAction}
+                                      data-testid="recheck-lfx-sync"
+                                      onClick={runLfxSync}
+                                    >
+                                      Re-check LFX
+                                    </button>
+                                  ) : null}
+                                  {reason.noEmailOnManagedTeam && lfxSyncError ? (
+                                    <div className={styles.inviteError}>{lfxSyncError}</div>
+                                  ) : null}
+                                </td>
+                              </tr>
+                            );
+                          })}
                         </tbody>
                       </table>
                     </div>
@@ -1932,17 +2042,7 @@ export default function ProjectReconciliationCard({
                   className={styles.transitionButton}
                   type="button"
                   disabled={lfxSyncRunning}
-                  onClick={async () => {
-                    setLfxSyncRunning(true);
-                    setLfxSyncError(null);
-                    try {
-                      await onRunLfxSync();
-                    } catch (err) {
-                      setLfxSyncError(err instanceof Error ? err.message : "LFX Sync failed");
-                    } finally {
-                      setLfxSyncRunning(false);
-                    }
-                  }}
+                  onClick={runLfxSync}
                 >
                   {lfxSyncRunning ? "SYNCING…" : "LFX SYNC"}
                 </button>

@@ -1,0 +1,91 @@
+.card {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.photo {
+  flex: 0 0 auto;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  object-fit: cover;
+  border: 1px solid var(--md-avatar-ring);
+  background: var(--md-surface);
+}
+
+.initials {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  border: 1px solid var(--md-avatar-ring);
+  /* background is set inline from a hash of the name; white text clears AA on every shade */
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.25;
+}
+
+.nameLink {
+  color: var(--md-link);
+  font-size: 13px;
+  font-weight: 600;
+  text-decoration: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nameLink:hover,
+.nameLink:focus-visible {
+  text-decoration: underline;
+}
+
+.note {
+  color: var(--md-card-subtle);
+  font-size: 11px;
+  font-style: italic;
+}
+
+.name {
+  color: var(--md-card-text-strong);
+  font-size: 13px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.handle {
+  color: var(--md-link);
+  font-size: 12px;
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.handle:hover,
+.handle:focus-visible {
+  text-decoration: underline;
+}
+
+.handlePlain {
+  color: var(--md-card-muted);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.noHandle {
+  color: var(--md-card-subtle);
+  font-size: 12px;
+}

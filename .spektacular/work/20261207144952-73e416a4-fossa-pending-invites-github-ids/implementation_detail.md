@@ -1,0 +1,7 @@
+The change is almost entirely front end, with one small backend addition.
+
+- **Backend first, additive.** The classifier that already assigns ineligibility reasons also sets two booleans per maintainer. Existing fields and behaviour are untouched, so the front end can be built against it without breaking the eligibility list, invitations or poller.
+- **One shared card replaces two ad-hoc renderings.** Both tables render the person through the same new presentational component, following the existing pattern of small, CSS-module components that take colours from the theme variables in the global stylesheet. New colours (photo ring, initials background) are added as theme-aware variables, so light and dark need no per-component overrides.
+- **Pure logic split from UI.** Building the clipboard text is a pure function with unit tests; the button only wires it to the clipboard and a short-lived "copied" state. This follows the repo's existing split between node:test unit tests for helpers and Cucumber/Playwright scenarios for behaviour.
+- **Lookup done in the browser.** The pending table resolves each invitation to its maintainer from lists the page already holds, the same way the page's existing lookup maps work; no new endpoint and nothing stored.
+- **Where patterns are new.** A reusable identity card and a copy-to-clipboard button are new to the codebase; everything else follows existing patterns. Reading the changed table code, a developer sees one card element and one button element per table instead of inline markup.

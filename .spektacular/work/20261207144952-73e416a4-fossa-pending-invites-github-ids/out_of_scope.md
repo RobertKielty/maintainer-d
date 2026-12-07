@@ -1,0 +1,5 @@
+- Posting or editing the onboarding issue automatically (spec Non-Goal; it was found spammy before).
+- Any change to invitation eligibility, sending invitations, or the FOSSA poller.
+- Buttons or the identity card on pages other than the two existing FOSSA tables; the card is reusable but adoption elsewhere is a later change.
+- Replacing the older handle-link component used by the file viewer.
+- Storing anything new: no schema change and no new endpoint.

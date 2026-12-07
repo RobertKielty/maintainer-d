@@ -1790,3 +1790,9 @@
   background: var(--md-status-warning-bg, rgba(245, 158, 11, 0.14));
   color: var(--md-status-warning-text, #fcd34d);
 }
+
+.columnHeaderWithAction {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}

@@ -1,0 +1,483 @@
+{
+  "plan": "20261207144952-73e416a4-fossa-pending-invites-github-ids",
+  "items": [
+    {
+      "item": "0c626525-05ee-4adf-ac06-d1724ab96d22",
+      "title": "Flag missing-email and managed-team on ineligible maintainers",
+      "checks": [
+        {
+          "at": "2026-12-07T15:34:59Z",
+          "round": 1,
+          "attempt": 1,
+          "goal": {
+            "item": "0c626525-05ee-4adf-ac06-d1724ab96d22",
+            "title": "Flag missing-email and managed-team on ineligible maintainers",
+            "criteria": [
+              "A managed-team maintainer with no email is reported as missing an email and on a managed team.",
+              "A maintainer with an email, or not on a managed team, is not reported as both.",
+              "Existing ineligibility reasons and eligibility results are unchanged."
+            ],
+            "scope": {
+              "repo": "maintainer-d",
+              "files": [
+                {
+                  "repo": "maintainer-d",
+                  "path": "cmd/web-bff/main.go"
+                },
+                {
+                  "repo": "maintainer-d",
+                  "path": "cmd/web-bff/fossa_invite_candidates_test.go"
+                }
+              ],
+              "rule": "Change only the files that belong to this item; change nothing that belongs to another task."
+            }
+          },
+          "verdicts": [
+            {
+              "criterion": 1,
+              "verdict": "met",
+              "evidence": "cmd/web-bff/main.go:6732-6735 sets onManagedTeam from projectStandings[m.ID] == model.StandingActive and missingEmail from an empty or EMAIL_MISSING email, so a managed maintainer with no email gets both flags true. The new test TestClassifyIneligibleMaintainersFlagsMissingEmailAndManagedTeam in cmd/web-bff/fossa_invite_candidates_test.go:32-34 asserts this for managedNoEmail, and the entry is emitted because the 'Missing email' reason is appended, so it is in the results."
+            },
+            {
+              "criterion": 2,
+              "verdict": "met",
+              "evidence": "cmd/web-bff/fossa_invite_candidates_test.go:38-40 asserts a managed maintainer with an email has MissingEmail false and OnManagedTeam true. Lines 41-43 assert an unmanaged maintainer with no email has OnManagedTeam false. Both flags come straight from the same booleans used for the reasons (main.go:6732-6744), so an email-bearing or unmanaged maintainer is never flagged on both counts."
+            },
+            {
+              "criterion": 3,
+              "verdict": "met",
+              "evidence": "In cmd/web-bff/main.go:6735-6744 the reason strings 'Not on a managed team', 'Missing email' and the GitHub-missing check are unchanged, and the Reason join is unchanged. The condition is rewritten as !onManagedTeam where onManagedTeam == StandingActive, which is logically identical to the old projectStandings[m.ID] != StandingActive. The existing test TestClassifyIneligibleMaintainers_NotOnManagedTeam is untouched in the diff. The diff adds only the two JSON fields and the new test, with no change to filtering or the eligibility results."
+            }
+          ],
+          "decision": "accept",
+          "tree_unchanged": true
+        }
+      ],
+      "decisions": [],
+      "attempts": 1,
+      "state": "accepted"
+    },
+    {
+      "item": "89cb70e9-bb00-4655-acd2-7df9a7bd9b65",
+      "title": "Add the GitHub identity card",
+      "checks": [
+        {
+          "at": "2026-12-07T15:39:23Z",
+          "round": 1,
+          "attempt": 1,
+          "goal": {
+            "item": "89cb70e9-bb00-4655-acd2-7df9a7bd9b65",
+            "title": "Add the GitHub identity card",
+            "criteria": [
+              "The card shows photo, name and @handle; the handle opens their maintainer-d record.",
+              "A small GitHub icon next to it opens their GitHub page, as a separate link.",
+              "Both links have accessible names.",
+              "With no handle or a failed photo, initials are shown instead.",
+              "The card is legible in light and dark themes."
+            ],
+            "scope": {
+              "repo": "maintainer-d",
+              "files": [
+                {
+                  "repo": "maintainer-d",
+                  "path": "web/src/components/GitHubIdentityCard.tsx"
+                },
+                {
+                  "repo": "maintainer-d",
+                  "path": "web/next.config.mjs"
+                },
+                {
+                  "repo": "maintainer-d",
+                  "path": "web/src/components/MaintainerCard.tsx"
+                },
+                {
+                  "repo": "maintainer-d",
+                  "path": "web/src/components/GitHubIdentityCard.module.css"
+                },
+                {
+                  "repo": "maintainer-d",
+                  "path": "web/src/app/globals.css"
+                }
+              ],
+              "rule": "Change only the files that belong to this item; change nothing that belongs to another task."
+            }
+          },
+          "verdicts": [
+            {
+              "criterion": 1,
+              "verdict": "met",
+              "evidence": "web/src/components/GitHubIdentityCard.tsx:169-210 renders the photo (next/image from https://github.com/\u003chandle\u003e.png, lines 171-179), the display name (line 186) and the @handle (lines 190-192), which is an \u003ca href={`/maintainers/${maintainerId}`}\u003e when maintainerId is set. Caveat: the card is not wired into MaintainerCard.tsx or any page (web/src/components/MaintainerCard.tsx is unchanged in the diff and no file imports GitHubIdentityCard), so the handle link only works once a caller passes maintainerId."
+            },
+            {
+              "criterion": 2,
+              "verdict": "met",
+              "evidence": "GitHubIdentityCard.tsx:196-205 renders a separate \u003ca\u003e wrapping the GitHubMark SVG (lines 149-158, aria-hidden) with href=https://github.com/\u003chandle\u003e, target=_blank and rel=noopener noreferrer. It is a sibling of the handle link, not nested in it."
+            },
+            {
+              "criterion": 3,
+              "verdict": "met",
+              "evidence": "The handle link's accessible name is its text content '@\u003chandle\u003e' (GitHubIdentityCard.tsx:190-192). The GitHub icon link has aria-label={`${displayName} on GitHub`} (line 201) and a matching title (line 202). The photo has alt=\"\" (line 175) and is decorative, since the name is shown beside it."
+            },
+            {
+              "criterion": 4,
+              "verdict": "met",
+              "evidence": "With no handle, showPhoto is false because bare === \"\" (line 166), so the initials span renders (lines 180-184) via initialsFor(name, bare) from web/src/utils/githubHandles.ts:11-18. A failed photo calls setErroredHandle(bare) in onError (line 178), which hides the image and shows initials. Initials use the first and last name letters, or the handle when the name is empty."
+            },
+            {
+              "criterion": 5,
+              "verdict": "met",
+              "evidence": "globals.css adds --md-avatar-ring in both themes (diff lines 9 and 17, light rgba(15,23,42,0.18), dark rgba(255,255,255,0.28)). The CSS module uses only theme variables that exist in both blocks: --md-card-text-strong (globals.css:10,41), --md-card-muted (11,42), --md-card-subtle (12,43), --md-border-strong (14,45), --md-surface (15,46) and --md-link (19,53). The initials text is fixed white on hashed background colours, which the CSS comment says clears AA. Rendering in a browser was not run, so this is judged from the CSS values."
+            }
+          ],
+          "decision": "accept",
+          "tree_unchanged": true
+        }
+      ],
+      "decisions": [],
+      "attempts": 1,
+      "state": "accepted"
+    },
+    {
+      "item": "bb45830d-12b0-4350-83bc-5d8569533351",
+      "title": "Add the copy-handles helper and button",
+      "checks": [
+        {
+          "at": "2026-12-07T15:40:21Z",
+          "round": 1,
+          "attempt": 1,
+          "goal": {
+            "item": "bb45830d-12b0-4350-83bc-5d8569533351",
+            "title": "Add the copy-handles helper and button",
+            "criteria": [
+              "The copied text contains only @handles separated by single spaces.",
+              "People without a handle are left out.",
+              "An empty list disables the button and shows a hint on hover and keyboard focus.",
+              "A \"copied\" confirmation appears after copying."
+            ],
+            "scope": {
+              "repo": "maintainer-d",
+              "files": [
+                {
+                  "repo": "maintainer-d",
+                  "path": "web/src/lib/githubHandles.ts"
+                },
+                {
+                  "repo": "maintainer-d",
+                  "path": "web/src/lib/githubHandles.test.ts"
+                },
+                {
+                  "repo": "maintainer-d",
+                  "path": "web/src/components/CopyHandlesButton.tsx"
+                }
+              ],
+              "rule": "Change only the files that belong to this item; change nothing that belongs to another task."
+            }
+          },
+          "verdicts": [
+            {
+              "criterion": 1,
+              "verdict": "met",
+              "evidence": "web/src/utils/githubHandles.ts:23-29 handlesToClipboardText maps each person through normalizeHandle, drops empties, prefixes '@' and joins with a single space; test at githubHandles.test.ts:21-31 asserts \"@alice @bob @carol\". Note the helper lives at web/src/utils/, not the web/src/lib/ path named in scope, so the scope path is not followed."
+            },
+            {
+              "criterion": 2,
+              "verdict": "met",
+              "evidence": "githubHandles.ts:26 filters out empty handles and normalizeHandle (githubHandles.ts:1-8) maps undefined, '' and 'GITHUB_MISSING' to '', so people without a handle are dropped; test cases at githubHandles.test.ts:24-29 cover '', 'GITHUB_MISSING' and undefined."
+            },
+            {
+              "criterion": 3,
+              "verdict": "met",
+              "evidence": "CopyHandlesButton.tsx:54-56 sets aria-disabled when text is empty, keeping the button focusable, and onClick returns early (line 39). The hint span (lines 62-66, role=tooltip, emptyHint) is rendered when empty, and CopyHandlesButton.module.css:60-63 shows it on .wrapper:hover and .wrapper:focus-within. Disabled is expressed as aria-disabled rather than the disabled attribute. Not run in a browser; judged from code."
+            },
+            {
+              "criterion": 4,
+              "verdict": "met",
+              "evidence": "CopyHandlesButton.tsx:41-42 awaits navigator.clipboard.writeText then calls flash(setCopied); line 59 renders the button label 'Copied', and line 68 renders 'Copied to clipboard' in a role=status live region. The state resets after 2000 ms (lines 32-35). Not run in a browser; judged from code."
+            }
+          ],
+          "decision": "accept",
+          "tree_unchanged": true
+        }
+      ],
+      "decisions": [],
+      "attempts": 1,
+      "state": "accepted"
+    },
+    {
+      "item": "e85fdbf4-4719-4f9b-bce4-305d0130aabd",
+      "title": "Add the GitHub column to the pending-invitations table",
+      "checks": [
+        {
+          "at": "2026-12-07T15:41:30Z",
+          "round": 1,
+          "attempt": 1,
+          "goal": {
+            "item": "e85fdbf4-4719-4f9b-bce4-305d0130aabd",
+            "title": "Add the GitHub column to the pending-invitations table",
+            "criteria": [
+              "Every pending invitation row shows the GitHub card.",
+              "The copy button is in the GitHub column header cell.",
+              "One click on the column button copies every row's @handle, space-separated, and nothing else.",
+              "The table's empty row still spans all columns."
+            ],
+            "scope": {
+              "repo": "maintainer-d",
+              "files": [
+                {
+                  "repo": "maintainer-d",
+                  "path": "web/src/components/ProjectReconciliationCard.tsx"
+                },
+                {
+                  "repo": "maintainer-d",
+                  "path": "web/src/components/ProjectReconciliationCard.module.css"
+                }
+              ],
+              "rule": "Change only the files that belong to this item; change nothing that belongs to another task."
+            }
+          },
+          "verdicts": [
+            {
+              "criterion": 1,
+              "verdict": "not_met",
+              "evidence": "The GitHub cell renders GitHubIdentityCard only when invitePerson(invite) resolves a person (ProjectReconciliationCard.tsx, pending-invite row map near lines 1782-1790 and invitePerson at lines 786-802). Otherwise the cell shows \"—\" (lines 1790-1792 in the diff hunk at 1782). Invitations whose maintainerId and email match nobody in the lists the page holds therefore show no GitHub card. The criterion says every row shows the card, so the fallback path does not satisfy it."
+            },
+            {
+              "criterion": 2,
+              "verdict": "met",
+              "evidence": "Diff hunk at ProjectReconciliationCard.tsx lines 65-75 places \u003cCopyHandlesButton testId=\"copy-pending-invite-handles\" .../\u003e inside the \u003cth\u003e containing the \"GitHub\" label, in the pending-invites table header."
+            },
+            {
+              "criterion": 3,
+              "verdict": "met",
+              "evidence": "pendingInviteHandlesText (ProjectReconciliationCard.tsx lines 804-807) calls handlesToClipboardText over pendingInvites, which maps each row to its person's github. web/src/utils/githubHandles.ts lines 23-28 normalizes each handle, drops empties, prefixes \"@\" and joins with single spaces, with no other text. CopyHandlesButton.tsx line 41 writes exactly that text to the clipboard. The unit test githubHandles.test.ts lines 21-35 covers the join format and the empty case."
+            },
+            {
+              "criterion": 4,
+              "verdict": "met",
+              "evidence": "Diff hunk at ProjectReconciliationCard.tsx lines 1765-1771 changes the loading row to colSpan={9}, and lines 1775-1781 change the empty-state row (\"No pending FOSSA invites.\") to colSpan={9}. The header now has 9 cells after the added GitHub \u003cth\u003e (diff lines 62-78), so the empty row spans all columns."
+            }
+          ],
+          "decision": "retry",
+          "tree_unchanged": true
+        },
+        {
+          "at": "2026-12-07T15:42:02Z",
+          "round": 1,
+          "attempt": 2,
+          "goal": {
+            "item": "e85fdbf4-4719-4f9b-bce4-305d0130aabd",
+            "title": "Add the GitHub column to the pending-invitations table",
+            "criteria": [
+              "Every pending invitation row shows the GitHub card.",
+              "The copy button is in the GitHub column header cell.",
+              "One click on the column button copies every row's @handle, space-separated, and nothing else.",
+              "The table's empty row still spans all columns."
+            ],
+            "scope": {
+              "repo": "maintainer-d",
+              "files": [
+                {
+                  "repo": "maintainer-d",
+                  "path": "web/src/components/ProjectReconciliationCard.tsx"
+                },
+                {
+                  "repo": "maintainer-d",
+                  "path": "web/src/components/ProjectReconciliationCard.module.css"
+                }
+              ],
+              "rule": "Change only the files that belong to this item; change nothing that belongs to another task."
+            }
+          },
+          "verdicts": [
+            {
+              "criterion": 1,
+              "verdict": "met",
+              "evidence": "web/src/components/ProjectReconciliationCard.tsx:1779-1788 (diff hunk at line 95-110): each pendingInvites.map row renders a \u003ctd\u003e containing \u003cGitHubIdentityCard name={person?.name || invite.email} handle={person?.github} maintainerId={person?.id} /\u003e as the second cell, after the email cell. The card is rendered unconditionally per row, so every pending invitation row has it."
+            },
+            {
+              "criterion": 2,
+              "verdict": "met",
+              "evidence": "ProjectReconciliationCard.tsx:1745-1755: the GitHub \u003cth\u003e contains the text 'GitHub' and \u003cCopyHandlesButton text={pendingInviteHandlesText} .../\u003e inside a span with class columnHeaderWithAction (CSS added at ProjectReconciliationCard.module.css, new .columnHeaderWithAction rule)."
+            },
+            {
+              "criterion": 3,
+              "verdict": "met",
+              "evidence": "ProjectReconciliationCard.tsx:804-807: pendingInviteHandlesText = handlesToClipboardText(pendingInvites.map(invite =\u003e ({handle: invitePerson(invite)?.github}))). It is built from the same pendingInvites list the rows render, so it covers every row. web/src/utils/githubHandles.ts:23-28 normalizes each handle, drops empty ones, prefixes '@', and joins with single spaces, with no other text. The button only writes this text via navigator.clipboard.writeText in CopyHandlesButton.tsx:41. The click handler itself was not fully read, but the text it copies is the helper output."
+            },
+            {
+              "criterion": 4,
+              "verdict": "met",
+              "evidence": "ProjectReconciliationCard.tsx:1768 (loading row) and :1774 (empty row, 'No pending FOSSA invites.') both changed to colSpan={9}. The header row has 9 \u003cth\u003e cells (lines 1744-1762: Email, GitHub, FOSSA TEAM, PROJECT TEAM, Status, Invite sent on, Estimated time of expiry, Last Checked, Error), so the empty row spans all columns."
+            }
+          ],
+          "decision": "accept",
+          "tree_unchanged": true
+        }
+      ],
+      "decisions": [],
+      "attempts": 2,
+      "state": "accepted"
+    },
+    {
+      "item": "4e53e29a-dd73-4a8a-b9d8-08e4c0753ea8",
+      "title": "Use the card and a no-email copy list on the ineligible table",
+      "checks": [
+        {
+          "at": "2026-12-07T15:42:49Z",
+          "round": 1,
+          "attempt": 1,
+          "goal": {
+            "item": "4e53e29a-dd73-4a8a-b9d8-08e4c0753ea8",
+            "title": "Use the card and a no-email copy list on the ineligible table",
+            "criteria": [
+              "The table shows the card with both links (maintainer-d record and GitHub page).",
+              "The copy button is in the GitHub column header cell.",
+              "The button copies only managed-team, no-email maintainers who have a handle.",
+              "When there are none, the button is disabled with a hint."
+            ],
+            "scope": {
+              "repo": "maintainer-d",
+              "files": [
+                {
+                  "repo": "maintainer-d",
+                  "path": "web/src/components/ProjectReconciliationCard.tsx"
+                }
+              ],
+              "rule": "Change only the files that belong to this item; change nothing that belongs to another task."
+            }
+          },
+          "verdicts": [
+            {
+              "criterion": 1,
+              "verdict": "met",
+              "evidence": "web/src/components/ProjectReconciliationCard.tsx:1893-1898 renders GitHubIdentityCard in the NOT ELIGIBLE FOR INVITES table with maintainerId. web/src/components/GitHubIdentityCard.tsx:63-66 links the @handle to /maintainers/{id} (maintainer-d record), and lines 70-79 add a GitHub icon link to https://github.com/{handle}."
+            },
+            {
+              "criterion": 2,
+              "verdict": "met",
+              "evidence": "ProjectReconciliationCard.tsx:1869-1878 places the CopyHandlesButton (testId copy-no-email-handles) inside the GitHub \u003cth\u003e, next to the 'GitHub' label, in the ineligible table header row."
+            },
+            {
+              "criterion": 3,
+              "verdict": "met",
+              "evidence": "ProjectReconciliationCard.tsx:814-822 builds noEmailHandlesText from fossaInviteIneligible filtered by person.missingEmail \u0026\u0026 person.onManagedTeam. handlesToClipboardText (web/src/utils/githubHandles.ts:23-29) drops empty handles. Backend cmd/web-bff/main.go:6735-6764 sets MissingEmail (empty or EMAIL_MISSING) and OnManagedTeam (project standing active) on the JSON the card receives. Caveat: 'managed team' is taken as active project standing on the backend, not the team.managed flag used elsewhere in the component; this is a proxy but it is what the data supplies."
+            },
+            {
+              "criterion": 4,
+              "verdict": "met",
+              "evidence": "CopyHandlesButton.tsx:23 sets empty when text is ''; line 54 sets aria-disabled on the button, line 39 makes onClick return early, and lines 62-66 render the emptyHint tooltip. CopyHandlesButton.module.css:28-31 styles the disabled state and lines 54-57 show the hint on hover or focus-within. The button uses aria-disabled rather than the disabled attribute, so it stays focusable and the hint remains reachable by keyboard."
+            }
+          ],
+          "decision": "accept",
+          "tree_unchanged": true
+        }
+      ],
+      "decisions": [],
+      "attempts": 1,
+      "state": "accepted"
+    },
+    {
+      "item": "6f0eae73-ab98-4e84-8da3-7d78a897edbf",
+      "title": "Extend the license-checker BDD scenarios",
+      "checks": [
+        {
+          "at": "2026-12-07T15:44:16Z",
+          "round": 1,
+          "attempt": 1,
+          "goal": {
+            "item": "6f0eae73-ab98-4e84-8da3-7d78a897edbf",
+            "title": "Extend the license-checker BDD scenarios",
+            "criteria": [
+              "Scenarios check the new column heading and the card on both tables.",
+              "Scenarios check the exact text copied by each button.",
+              "A scenario checks the disabled button when no handles qualify."
+            ],
+            "scope": {
+              "repo": "maintainer-d",
+              "files": [
+                {
+                  "repo": "maintainer-d",
+                  "path": "features/web/license_checker.feature"
+                },
+                {
+                  "repo": "maintainer-d",
+                  "path": "web/tests/steps/license_checker.steps.js"
+                }
+              ],
+              "rule": "Change only the files that belong to this item; change nothing that belongs to another task."
+            }
+          },
+          "verdicts": [
+            {
+              "criterion": 1,
+              "verdict": "not_met",
+              "evidence": "The new GitHub heading is checked only on PENDING INVITATIONS: features/web/license_checker.feature:198 and the step at web/tests/steps/license_checker.steps.js:209-222 run against that section. No scenario checks the GitHub column heading on NOT ELIGIBLE FOR INVITES. The card is checked on both tables: feature lines 228 (PENDING INVITATIONS, Jun Example with @jun-example) and 244 (NOT ELIGIBLE FOR INVITES, Sam NoEmail with @sam-noemail), backed by the identityCell steps at steps.js:552-568. The heading gap on the NOT ELIGIBLE table is the only missing part."
+            },
+            {
+              "criterion": 2,
+              "verdict": "not_met",
+              "evidence": "The NOT ELIGIBLE copy button is checked exactly: feature line 246 'the clipboard holds exactly \"@sam-noemail\"', step steps.js:605-607. The PENDING INVITATIONS copy button is not: feature line 237 and steps.js:599-603 check only a regex shape (/^@[\\w-]+( @[\\w-]+)*$/) and that the list contains \"@jun-example\". Its exact full text is never asserted. The 'copied' confirmation at line 238 is a separate check, not the copied text."
+            },
+            {
+              "criterion": 3,
+              "verdict": "met",
+              "evidence": "features/web/license_checker.feature:248-252 'The no-email copy button is disabled when nobody qualifies' runs on the Project Fossa Partial maintainers (steps.js:141-143) and asserts aria-disabled=\"true\" on the NOT ELIGIBLE copy button (steps.js:613-620), plus a focus hint (steps.js:622-629). web/src/components/CopyHandlesButton.tsx:16 and :54 confirm the component sets aria-disabled when empty. The seed (cmd/web-bff-seed/main.go:139) puts the no-email maintainer Sam NoEmail on a different project from Fossa Partial, so the Given matches the 'no one qualifies' condition."
+            }
+          ],
+          "decision": "retry",
+          "tree_unchanged": true
+        },
+        {
+          "at": "2026-12-07T15:44:45Z",
+          "round": 1,
+          "attempt": 2,
+          "goal": {
+            "item": "6f0eae73-ab98-4e84-8da3-7d78a897edbf",
+            "title": "Extend the license-checker BDD scenarios",
+            "criteria": [
+              "Scenarios check the new column heading and the card on both tables.",
+              "Scenarios check the exact text copied by each button.",
+              "A scenario checks the disabled button when no handles qualify."
+            ],
+            "scope": {
+              "repo": "maintainer-d",
+              "files": [
+                {
+                  "repo": "maintainer-d",
+                  "path": "features/web/license_checker.feature"
+                },
+                {
+                  "repo": "maintainer-d",
+                  "path": "web/tests/steps/license_checker.steps.js"
+                }
+              ],
+              "rule": "Change only the files that belong to this item; change nothing that belongs to another task."
+            }
+          },
+          "verdicts": [
+            {
+              "criterion": 1,
+              "verdict": "met",
+              "evidence": "features/web/license_checker.feature:198 adds GitHub to the PENDING INVITATIONS headings. Feature lines 245-247 check the NOT ELIGIBLE FOR INVITES headings and that \"Sam NoEmail\" shows the card with \"@sam-noemail\". Feature lines 228 and 230 check the PENDING INVITATIONS card for \"Jun Example\" with \"@jun-example\". Step definitions for these are in web/tests/steps/license_checker.steps.js:212-237 (headings), 569-583 (card text) and 1-based lines 586-602 (links)."
+            },
+            {
+              "criterion": 2,
+              "verdict": "met",
+              "evidence": "features/web/license_checker.feature:237-238 checks that the PENDING INVITATIONS copy button puts exactly the space-separated table handles on the clipboard and that the text includes \"@jun-example\". Feature line 249 checks that the NOT ELIGIBLE FOR INVITES copy button puts exactly \"@sam-noemail\" on the clipboard. Steps are at web/tests/steps/license_checker.steps.js:614-637."
+            },
+            {
+              "criterion": 3,
+              "verdict": "met",
+              "evidence": "features/web/license_checker.feature:251-255 is the scenario \"The no-email copy button is disabled when nobody qualifies\". It asserts the NOT ELIGIBLE FOR INVITES copy button has aria-disabled=\"true\" and that focusing it shows the \"missing an email\" hint. Steps are at web/tests/steps/license_checker.steps.js:643-659. Whether the Project Fossa Partial seed really has nobody missing an email was not checked against cmd/web-bff-seed/main.go, and the BDD suite was not run."
+            }
+          ],
+          "decision": "accept",
+          "tree_unchanged": true
+        }
+      ],
+      "decisions": [],
+      "attempts": 2,
+      "state": "accepted"
+    }
+  ]
+}

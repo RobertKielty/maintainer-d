@@ -67,7 +67,7 @@ const projectTeamFilter = (world) =>
 
 // Maintainer names in the eligible table, from each row's maintainer link.
 const visibleEligibleNames = async (world) => {
-  const names = await activeInvitationRows(world).locator("td:nth-child(2)").allTextContents();
+  const names = await activeInvitationRows(world).locator("td:nth-child(2) a[href^=\"/maintainers/\"]").allTextContents();
   return names.map((name) => name.trim()).sort((a, b) => a.localeCompare(b));
 };
 
@@ -78,7 +78,7 @@ const tickedEligibleNames = async (world) => {
   for (let index = 0; index < count; index += 1) {
     const row = rows.nth(index);
     if (await row.getByRole("checkbox").isChecked()) {
-      names.push((await row.locator("td:nth-child(2)").textContent()).trim());
+      names.push((await row.locator("td:nth-child(2) a[href^=\"/maintainers/\"]").textContent()).trim());
     }
   }
   return names.sort((a, b) => a.localeCompare(b));
@@ -130,8 +130,11 @@ Given("invitations are recorded with statuses pending, accepted, expired, and er
   this.projectName = projectNames.fossaInvites;
 });
 
-Given("a registered maintainer is missing an email address", function () {
+Given("a registered maintainer is missing an email address", async function () {
   this.projectName = projectNames.fossaMissingEmail;
+  // Resolve the id now, while the staff session from the background is active:
+  // a later non-staff sign-in cannot search projects (403).
+  this.projectId = await resolveProjectId(this, this.projectName);
 });
 
 Given("the project's FOSSA team has members recorded", function () {
@@ -198,7 +201,7 @@ When("I send invites", async function () {
 });
 
 Then("invitations are sent to the selected maintainers", async function () {
-  const section = this.page.getByRole("heading", { name: "PENDING INVITATIONS" }).locator("..").locator("..");
+  const section = this.page.getByRole("heading", { name: "FOSSA INVITATIONS SENT AND PENDING" }).locator("..").locator("..");
   await expect(section.getByText("No pending FOSSA invites.")).toHaveCount(0, { timeout: 15000 });
   const rows = section.locator("tbody tr");
   await expect
@@ -206,13 +209,31 @@ Then("invitations are sent to the selected maintainers", async function () {
     .toBeGreaterThan(0);
 });
 
-Then("the PENDING INVITATIONS table is shown with headings", async function (table) {
-  await expect(this.page.getByRole("heading", { name: "PENDING INVITATIONS" })).toBeVisible({
+Then("the FOSSA INVITATIONS SENT AND PENDING table is shown with headings", async function (table) {
+  await expect(this.page.getByRole("heading", { name: "FOSSA INVITATIONS SENT AND PENDING" })).toBeVisible({
     timeout: 15000,
   });
-  const section = this.page.getByRole("heading", { name: "PENDING INVITATIONS" }).locator("..").locator("..");
+  const section = this.page.getByRole("heading", { name: "FOSSA INVITATIONS SENT AND PENDING" }).locator("..").locator("..");
   for (const header of table.raw()[0] || []) {
-    await expect(section.getByRole("columnheader", { name: header, exact: true })).toBeVisible({
+    // The MAINTAINER header also holds the copy button, so its accessible name
+    // starts with the heading rather than equalling it.
+    const name = header === "MAINTAINER" ? /^MAINTAINER\b/ : header;
+    await expect(section.getByRole("columnheader", { name, exact: header !== "MAINTAINER" })).toBeVisible({
+      timeout: 15000,
+    });
+  }
+});
+
+Then("the NOT ELIGIBLE FOR INVITES table is shown with headings", async function (table) {
+  await expect(this.page.getByRole("heading", { name: "NOT ELIGIBLE FOR INVITES" })).toBeVisible({
+    timeout: 15000,
+  });
+  const section = this.page.getByRole("heading", { name: "NOT ELIGIBLE FOR INVITES" }).locator("..").locator("..");
+  for (const header of table.raw()[0] || []) {
+    // The MAINTAINER header also holds the copy button, so its accessible name
+    // starts with the heading rather than equalling it.
+    const name = header === "MAINTAINER" ? /^MAINTAINER\b/ : header;
+    await expect(section.getByRole("columnheader", { name, exact: header !== "MAINTAINER" })).toBeVisible({
       timeout: 15000,
     });
   }
@@ -261,7 +282,7 @@ Then(
   "I see the {string} button followed a list of checkbox selectable maintainers that are not on FOSSA according to maintainerd database records",
   async function (label) {
     const inviteButton = this.page.getByRole("button", { name: new RegExp(label, "i") });
-    const pendingSection = this.page.getByRole("heading", { name: "PENDING INVITATIONS" }).locator("..").locator("..");
+    const pendingSection = this.page.getByRole("heading", { name: "FOSSA INVITATIONS SENT AND PENDING" }).locator("..").locator("..");
     await Promise.race([
       expect(inviteButton).toBeVisible({ timeout: 15000 }),
       expect(pendingSection.getByRole("cell", { name: /pending/i }).first()).toBeVisible({ timeout: 15000 }),
@@ -291,7 +312,7 @@ Then(
 Then(
   "if the invitation is expired, the invitation is re-issued and the status remains pending with an updated time sent",
   async function () {
-    const section = this.page.getByRole("heading", { name: "PENDING INVITATIONS" }).locator("..").locator("..");
+    const section = this.page.getByRole("heading", { name: "FOSSA INVITATIONS SENT AND PENDING" }).locator("..").locator("..");
     await expect(section.getByRole("cell", { name: "pending" }).first()).toBeVisible({ timeout: 15000 });
     await expect(section.getByRole("cell", { name: "expired" })).toHaveCount(0);
   }
@@ -300,22 +321,22 @@ Then(
 Then(
   "if the invitation check fails, the invitation is marked as error with the last error message",
   async function () {
-    const section = this.page.getByRole("heading", { name: "PENDING INVITATIONS" }).locator("..").locator("..");
+    const section = this.page.getByRole("heading", { name: "FOSSA INVITATIONS SENT AND PENDING" }).locator("..").locator("..");
     await expect(section.getByRole("cell", { name: "pending" }).first()).toBeVisible({ timeout: 15000 });
     await expect(section.getByRole("cell", { name: "error" })).toHaveCount(0);
   }
 );
 
-Then("I see the PENDING INVITATIONS table", async function () {
-  await expect(this.page.getByRole("heading", { name: "PENDING INVITATIONS" })).toBeVisible({
+Then("I see the FOSSA INVITATIONS SENT AND PENDING table", async function () {
+  await expect(this.page.getByRole("heading", { name: "FOSSA INVITATIONS SENT AND PENDING" })).toBeVisible({
     timeout: 15000,
   });
 });
 
-Then("I see the invite sent time and estimated expiry time for pending invitations", async function () {
-  const section = this.page.getByRole("heading", { name: "PENDING INVITATIONS" }).locator("..").locator("..");
-  await expect(section.getByRole("columnheader", { name: "Invite sent on" })).toBeVisible({ timeout: 15000 });
-  await expect(section.getByRole("columnheader", { name: "Estimated time of expiry" })).toBeVisible({ timeout: 15000 });
+Then("I see the sent time and re-send time for pending invitations", async function () {
+  const section = this.page.getByRole("heading", { name: "FOSSA INVITATIONS SENT AND PENDING" }).locator("..").locator("..");
+  await expect(section.getByRole("columnheader", { name: "SENT ON" })).toBeVisible({ timeout: 15000 });
+  await expect(section.getByRole("columnheader", { name: "RE-SENT IF NOT ACCEPTED BY" })).toBeVisible({ timeout: 15000 });
 });
 
 Then("I see a note that the maintainer email is missing", async function () {
@@ -380,12 +401,12 @@ Then("the audit log records a FOSSA add-user event", function () {
 });
 
 Then("expired invitations are re-issued", async function () {
-  const section = this.page.getByRole("heading", { name: "PENDING INVITATIONS" }).locator("..").locator("..");
+  const section = this.page.getByRole("heading", { name: "FOSSA INVITATIONS SENT AND PENDING" }).locator("..").locator("..");
   await expect(section.getByRole("cell", { name: "pending" }).first()).toBeVisible({ timeout: 15000 });
 });
 
 Then("pending invitations can be deleted to remove the invitation from FOSSA and maintainer-d", async function () {
-  const section = this.page.getByRole("heading", { name: "PENDING INVITATIONS" }).locator("..").locator("..");
+  const section = this.page.getByRole("heading", { name: "FOSSA INVITATIONS SENT AND PENDING" }).locator("..").locator("..");
   await expect(section.getByRole("button", { name: "Remove" }).first()).toBeVisible({ timeout: 15000 });
 });
 
@@ -507,15 +528,15 @@ const resolveMaintainerEmail = async (world, name) => {
   return email.toLowerCase();
 };
 
-Then("the PENDING INVITATIONS table lists an invitation for {string}", async function (name) {
+Then("the FOSSA INVITATIONS SENT AND PENDING table lists an invitation for {string}", async function (name) {
   const email = await resolveMaintainerEmail(this, name);
-  const section = sectionByHeading(this, "PENDING INVITATIONS");
+  const section = sectionByHeading(this, "FOSSA INVITATIONS SENT AND PENDING");
   await expect(section.locator("tbody tr").filter({ hasText: email })).toHaveCount(1, { timeout: 15000 });
 });
 
-Then("the PENDING INVITATIONS table does not list an invitation for {string}", async function (name) {
+Then("the FOSSA INVITATIONS SENT AND PENDING table does not list an invitation for {string}", async function (name) {
   const email = await resolveMaintainerEmail(this, name);
-  const section = sectionByHeading(this, "PENDING INVITATIONS");
+  const section = sectionByHeading(this, "FOSSA INVITATIONS SENT AND PENDING");
   await expect(section.locator("tbody tr").filter({ hasText: email })).toHaveCount(0, { timeout: 15000 });
 });
 
@@ -527,7 +548,210 @@ Then(
       has: this.page.getByRole("link", { name, exact: true }),
     });
     await expect(row).toHaveCount(1, { timeout: 15000 });
-    await expect(row.locator("td:nth-child(3)")).toHaveText(teams, { timeout: 15000 });
-    await expect(row.locator("td:nth-child(5)")).toHaveText(reason, { timeout: 15000 });
+    await expect(row.locator("td:nth-child(2)")).toHaveText(teams, { timeout: 15000 });
+    await expect(row.locator("td:nth-child(3)")).toHaveText(reason, { timeout: 15000 });
   }
 );
+
+const identityCell = (world, sectionName, name) =>
+  sectionByHeading(world, sectionName)
+    .locator("tbody tr")
+    .filter({ has: world.page.getByTestId("maintainer-identity-card").filter({ hasText: name }) })
+    .getByTestId("maintainer-identity-card");
+
+const copyButton = (world, sectionName) =>
+  sectionByHeading(world, sectionName).getByRole("columnheader", { name: /^MAINTAINER\b/ }).getByRole("button");
+
+const readClipboard = async (world) => {
+  await world.context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: world.baseUrl });
+  return world.page.evaluate(() => navigator.clipboard.readText());
+};
+
+Then(
+  "the FOSSA INVITATIONS SENT AND PENDING table shows {string} with the handle {string}",
+  async function (name, handle) {
+    const card = identityCell(this, "FOSSA INVITATIONS SENT AND PENDING", name);
+    await expect(card.first()).toBeVisible({ timeout: 15000 });
+    await expect(card.first()).toContainText(handle);
+  }
+);
+
+Then(
+  "the NOT ELIGIBLE FOR INVITES table shows {string} with the handle {string}",
+  async function (name, handle) {
+    const card = identityCell(this, "NOT ELIGIBLE FOR INVITES", name);
+    await expect(card.first()).toBeVisible({ timeout: 15000 });
+    await expect(card.first()).toContainText(handle);
+  }
+);
+
+Then(
+  "the name {string} in the FOSSA INVITATIONS SENT AND PENDING table links to the maintainer's record",
+  async function (name) {
+    const link = sectionByHeading(this, "FOSSA INVITATIONS SENT AND PENDING")
+      .getByRole("link", { name, exact: true })
+      .first();
+    await expect(link).toHaveAttribute("href", /^\/maintainers\/\d+$/, { timeout: 15000 });
+  }
+);
+
+Then(
+  "the handle {string} in the FOSSA INVITATIONS SENT AND PENDING table links to {string} in a new tab",
+  async function (handle, url) {
+    const link = sectionByHeading(this, "FOSSA INVITATIONS SENT AND PENDING")
+      .getByRole("link", { name: handle, exact: true })
+      .first();
+    await expect(link).toHaveAttribute("href", url, { timeout: 15000 });
+    await expect(link).toHaveAttribute("target", "_blank");
+    await expect(link).toHaveAttribute("rel", /noopener/);
+  }
+);
+
+Then(
+  "there is no separate GitHub icon for {string} in the FOSSA INVITATIONS SENT AND PENDING table",
+  async function (name) {
+    const card = identityCell(this, "FOSSA INVITATIONS SENT AND PENDING", name).first();
+    await expect(card).toBeVisible({ timeout: 15000 });
+    await expect(card.getByRole("link", { name: /on GitHub/ })).toHaveCount(0);
+    await expect(card.locator("svg")).toHaveCount(0);
+  }
+);
+
+When("I click the copy button in the MAINTAINER column of the FOSSA INVITATIONS SENT AND PENDING table", async function () {
+  await this.context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: this.baseUrl });
+  await copyButton(this, "FOSSA INVITATIONS SENT AND PENDING").click();
+});
+
+When("I click the copy button in the MAINTAINER column of the NOT ELIGIBLE FOR INVITES table", async function () {
+  await this.context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: this.baseUrl });
+  await copyButton(this, "NOT ELIGIBLE FOR INVITES").click();
+});
+
+Then(
+  "the clipboard holds exactly the handles shown in the FOSSA INVITATIONS SENT AND PENDING table, space-separated",
+  async function () {
+    const rows = sectionByHeading(this, "FOSSA INVITATIONS SENT AND PENDING").locator("tbody tr");
+    await expect(rows.first()).toBeVisible({ timeout: 15000 });
+    const handles = [];
+    for (const row of await rows.all()) {
+      const link = row.getByTestId("maintainer-identity-card").getByRole("link", { name: /^@/ });
+      if (await link.count()) {
+        handles.push((await link.first().innerText()).trim());
+      }
+    }
+    expect(handles.length).toBeGreaterThan(0);
+    await expect.poll(() => readClipboard(this), { timeout: 15000 }).toBe(handles.join(" "));
+  }
+);
+
+Then("the clipboard text includes {string}", async function (handle) {
+  expect((await readClipboard(this)).split(" ")).toContain(handle);
+});
+
+Then("the clipboard holds exactly {string}", async function (text) {
+  await expect.poll(() => readClipboard(this), { timeout: 15000 }).toBe(text);
+});
+
+Then("the copy button shows a copied confirmation", async function () {
+  await expect(copyButton(this, "FOSSA INVITATIONS SENT AND PENDING")).toContainText("Copied", { timeout: 15000 });
+});
+
+Then(
+  "the copy button in the MAINTAINER column of the NOT ELIGIBLE FOR INVITES table is disabled",
+  async function () {
+    await expect(copyButton(this, "NOT ELIGIBLE FOR INVITES")).toHaveAttribute("aria-disabled", "true", {
+      timeout: 15000,
+    });
+  }
+);
+
+Then("focusing it shows a hint that nobody is missing an email", async function () {
+  const button = copyButton(this, "NOT ELIGIBLE FOR INVITES");
+  await button.focus();
+  const hint = sectionByHeading(this, "NOT ELIGIBLE FOR INVITES").getByRole("tooltip");
+  await expect(hint).toContainText("missing an email");
+  // The hint is always in the DOM when the button is empty; it is shown by opacity.
+  await expect(hint).toHaveCSS("opacity", "1", { timeout: 15000 });
+});
+
+const headerPrefix = (header) =>
+  new RegExp(`^${header.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(\\s|$)`);
+
+const tableSectionByTitle = (world, title) => sectionByHeading(world, title);
+
+Then("the CNCF FOSSA TEAM table is shown with headings", async function (table) {
+  const section = tableSectionByTitle(this, "CNCF FOSSA TEAM");
+  for (const header of table.raw()[0] || []) {
+    // Sortable headers carry a direction arrow once sorted, so match the start of the name.
+    await expect(section.getByRole("columnheader", { name: headerPrefix(header) })).toBeVisible({
+      timeout: 15000,
+    });
+  }
+});
+
+Then("the CNCF FOSSA TEAM table has no {string} column", async function (header) {
+  const section = tableSectionByTitle(this, "CNCF FOSSA TEAM");
+  await expect(section.getByRole("columnheader").first()).toBeVisible({ timeout: 15000 });
+  await expect(section.getByRole("columnheader", { name: header })).toHaveCount(0);
+});
+
+Then("the eligible table is shown with headings", async function (table) {
+  const section = activeInvitationSection(this);
+  for (const header of table.raw()[0] || []) {
+    // Sortable headers carry a direction arrow once sorted, so match the start of the name.
+    await expect(section.getByRole("columnheader", { name: headerPrefix(header) })).toBeVisible({
+      timeout: 15000,
+    });
+  }
+});
+
+const expectCardInColumn = async (rows, column) => {
+  await expect(rows.first()).toBeVisible({ timeout: 15000 });
+  const count = await rows.count();
+  expect(count).toBeGreaterThan(0);
+  for (let index = 0; index < count; index += 1) {
+    const cell = rows.nth(index).locator(`td:nth-child(${column})`);
+    await expect(cell.getByTestId("maintainer-identity-card")).toHaveCount(1);
+  }
+};
+
+Then("every row of the {string} table starts with a maintainer identity card", async function (title) {
+  await expectCardInColumn(tableSectionByTitle(this, title).locator("tbody tr"), 1);
+});
+
+Then("every row of the eligible table, after the checkbox, starts with a maintainer identity card", async function () {
+  await expectCardInColumn(activeInvitationRows(this), 2);
+});
+
+const reasonCell = (world, name) =>
+  sectionByHeading(world, "NOT ELIGIBLE FOR INVITES")
+    .locator("tbody tr")
+    .filter({ has: world.page.getByRole("link", { name, exact: true }) })
+    .locator("td:nth-child(3)");
+
+Then(
+  "the NOT ELIGIBLE FOR INVITES table shows the reason for {string} containing {string}",
+  async function (name, text) {
+    await expect(reasonCell(this, name)).toContainText(text, { timeout: 15000 });
+  }
+);
+
+Then("that reason also says when the project's LFX sync last ran or that none has run", async function () {
+  await expect(
+    this.page
+      .getByRole("heading", { name: "NOT ELIGIBLE FOR INVITES", exact: true })
+      .locator("..")
+      .locator("..")
+      .locator("tbody td:nth-child(3)")
+      .first()
+  ).toContainText(/Last LFX sync|No sync has been run from LFX/, { timeout: 15000 });
+});
+
+Then("the NOT ELIGIBLE FOR INVITES reason for {string} offers a re-check button", async function (name) {
+  await expect(reasonCell(this, name).getByTestId("recheck-lfx-sync")).toBeVisible({ timeout: 15000 });
+});
+
+Then("the NOT ELIGIBLE FOR INVITES reason for {string} does not offer a re-check button", async function (name) {
+  await expect(reasonCell(this, name)).toContainText("No email found", { timeout: 15000 });
+  await expect(reasonCell(this, name).getByTestId("recheck-lfx-sync")).toHaveCount(0);
+});

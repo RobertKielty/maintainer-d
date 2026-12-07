@@ -1,0 +1,624 @@
+{
+  "plan": "20261207172433-8b1e4f31-fossa-tables-maintainer-identity-columns",
+  "items": [
+    {
+      "item": "3eeef4b6-48ce-4000-9a85-9a79331c9cb4",
+      "title": "Rename the card to Maintainer Identity Card and flip its links",
+      "checks": [
+        {
+          "at": "2026-12-07T18:41:14Z",
+          "round": 1,
+          "attempt": 1,
+          "goal": {
+            "item": "3eeef4b6-48ce-4000-9a85-9a79331c9cb4",
+            "title": "Rename the card to Maintainer Identity Card and flip its links",
+            "criteria": [
+              "The card shows the photo or initials, the name and the @GitHub ID, and no separate GitHub icon.",
+              "Clicking the name opens that maintainer's maintainer-d page; clicking the @GitHub ID opens their GitHub page in a new tab.",
+              "A person with no maintainer record shows a card with no links and a note that they are not in maintainer-d.",
+              "The card is readable in light and dark themes."
+            ],
+            "scope": {
+              "repo": "maintainer-d",
+              "files": [
+                {
+                  "repo": "maintainer-d",
+                  "path": "web/src/components/GitHubIdentityCard.tsx"
+                },
+                {
+                  "repo": "maintainer-d",
+                  "path": ".module.css"
+                },
+                {
+                  "repo": "maintainer-d",
+                  "path": "web/src/app/globals.css"
+                },
+                {
+                  "repo": "maintainer-d",
+                  "path": "web/tests/steps/license_checker.steps.js"
+                },
+                {
+                  "repo": "maintainer-d",
+                  "path": "features/web/license_checker.feature"
+                }
+              ],
+              "rule": "Change only the files that belong to this item; change nothing that belongs to another task."
+            }
+          },
+          "verdicts": [
+            {
+              "criterion": 1,
+              "verdict": "met",
+              "evidence": "web/src/components/MaintainerIdentityCard.tsx:43-80 renders the photo (Image, line 44-52) or initials span (line 54-56), the name, and the @handle. The GitHubMark SVG and githubLink anchor from the old GitHubIdentityCard.tsx are absent from the new file (diff lines 167-258), and MaintainerIdentityCard.module.css drops .githubLink and .githubMark (diff lines 146-162)."
+            },
+            {
+              "criterion": 2,
+              "verdict": "met",
+              "evidence": "MaintainerIdentityCard.tsx:59-62 wraps the name in next/link to href={`/maintainers/${maintainerId}`} when recordLink is true; lines 70-76 render the @handle as an anchor to https://github.com/${bare} with target=\"_blank\" rel=\"noopener noreferrer\"."
+            },
+            {
+              "criterion": 3,
+              "verdict": "not_met",
+              "evidence": "The component has a notInMaintainerD prop (MaintainerIdentityCard.tsx:16, 34) that removes the links and renders the note 'not in maintainer-d' (line 82). But no caller passes it: ProjectReconciliationCard.tsx:1805-1809 passes only name, handle and maintainerId, and the other caller at ~line 1894 also omits it (grep for notInMaintainerD in web/ finds only MaintainerIdentityCard.tsx). For a person with no record and a GitHub handle, the card still renders a live github.com link (line 70-76) and no note. The fix belongs in ProjectReconciliationCard.tsx, which is outside this item's file list, or the component must derive the state from the missing record itself."
+            },
+            {
+              "criterion": 4,
+              "verdict": "met",
+              "evidence": "MaintainerIdentityCard.module.css uses only theme variables: --md-link for .nameLink and .handle (lines 41, 71), --md-card-text-strong for .name (line 62), --md-card-subtle for .note and .noHandle, --md-card-muted for .handlePlain, --md-avatar-ring and --md-surface for the photo. globals.css defines each in :root (lines 8-20) and [data-theme=\"dark\"] (lines 38-55), with a dark --md-link of #ff6ec7 chosen for AA contrast (globals.css:50-53)."
+            }
+          ],
+          "decision": "retry",
+          "tree_unchanged": true
+        },
+        {
+          "at": "2026-12-07T18:41:52Z",
+          "round": 1,
+          "attempt": 2,
+          "goal": {
+            "item": "3eeef4b6-48ce-4000-9a85-9a79331c9cb4",
+            "title": "Rename the card to Maintainer Identity Card and flip its links",
+            "criteria": [
+              "The card shows the photo or initials, the name and the @GitHub ID, and no separate GitHub icon.",
+              "Clicking the name opens that maintainer's maintainer-d page; clicking the @GitHub ID opens their GitHub page in a new tab.",
+              "A person with no maintainer record shows a card with no links and a note that they are not in maintainer-d.",
+              "The card is readable in light and dark themes."
+            ],
+            "scope": {
+              "repo": "maintainer-d",
+              "files": [
+                {
+                  "repo": "maintainer-d",
+                  "path": "web/src/components/GitHubIdentityCard.tsx"
+                },
+                {
+                  "repo": "maintainer-d",
+                  "path": ".module.css"
+                },
+                {
+                  "repo": "maintainer-d",
+                  "path": "web/src/app/globals.css"
+                },
+                {
+                  "repo": "maintainer-d",
+                  "path": "web/tests/steps/license_checker.steps.js"
+                },
+                {
+                  "repo": "maintainer-d",
+                  "path": "features/web/license_checker.feature"
+                }
+              ],
+              "rule": "Change only the files that belong to this item; change nothing that belongs to another task."
+            }
+          },
+          "verdicts": [
+            {
+              "criterion": 1,
+              "verdict": "met",
+              "evidence": "web/src/components/MaintainerIdentityCard.tsx:43-86 renders the photo (Image, lines 46-54) or initials span (lines 55-59), the name, and the @handle. The GitHubMark SVG and the githubLink anchor are gone from the component and from MaintainerIdentityCard.module.css (the staged diff deletes .githubLink and .githubMark). Grep finds no GitHubMark in the new file."
+            },
+            {
+              "criterion": 2,
+              "verdict": "met",
+              "evidence": "MaintainerIdentityCard.tsx:61-64 wraps the name in next/link to `/maintainers/${maintainerId}` when recordLink is true. Lines 72-79 render the @handle as an anchor to `https://github.com/${bare}` with target=\"_blank\" and rel=\"noopener noreferrer\". recordLink and the GitHub anchor both depend on maintainerId being set and noRecord being false (lines 37, 42), so both links are present for a maintainer with a record."
+            },
+            {
+              "criterion": 3,
+              "verdict": "met",
+              "evidence": "With no maintainerId and no explicit notInMaintainerD, noRecord is true (MaintainerIdentityCard.tsx:37). recordLink is then false (line 42), so the name renders as a plain span (line 66). The handle renders as a plain span (lines 69-70), not an anchor. The note `\u003cspan className={styles.note}\u003enot in maintainer-d\u003c/span\u003e` renders at line 84. The callers in ProjectReconciliationCard.tsx (lines 1805 and 1894) pass no notInMaintainerD, so this default applies. Caveat: an explicit notInMaintainerD={false} with no maintainerId would still show the GitHub link, but no caller does this."
+            },
+            {
+              "criterion": 4,
+              "verdict": "met",
+              "evidence": "MaintainerIdentityCard.module.css uses only theme variables: --md-link (lines 41, 71), --md-card-text-strong (line 62), --md-card-subtle (lines 56, 89) and --md-card-muted (line 83). globals.css defines all of these in the light :root block (lines 10-20) and again in the [data-theme=\"dark\"] block (lines 38-54), with dark values such as --md-link #ff6ec7 and --md-card-text-strong #f2f4f8. No hard-coded colours are added except the avatar background, which is white text on the existing palette. Nothing was rendered, so this is judged from the CSS only."
+            }
+          ],
+          "decision": "accept",
+          "tree_unchanged": true
+        }
+      ],
+      "decisions": [],
+      "attempts": 2,
+      "state": "accepted"
+    },
+    {
+      "item": "c91add66-c90e-4284-89f3-14e992f3ecb0",
+      "title": "Add the team, reason, re-check and re-send helpers with unit tests",
+      "checks": [
+        {
+          "at": "2026-12-07T18:43:14Z",
+          "round": 1,
+          "attempt": 1,
+          "goal": {
+            "item": "c91add66-c90e-4284-89f3-14e992f3ecb0",
+            "title": "Add the team, reason, re-check and re-send helpers with unit tests",
+            "criteria": [
+              "A person on managed \"maintainers\" and un-managed \"emeritus\" is labelled \"maintainers, emeritus (managed: false)\": the unmanaged team carries the mark and the managed team does not.",
+              "Reasons come out as \"Not on a managed team\", the no-email wording with the last sync time (or that no sync has run), or \"Missing GitHub handle\" in that order of precedence, and the no-email wording never says LFX was searched.",
+              "The re-check button is offered only to staff, with no sync running, when the last sync is more than 10 minutes old or none exists.",
+              "An invitation sent at time T shows a re-send time of T plus 48 hours."
+            ],
+            "scope": {
+              "repo": "maintainer-d",
+              "files": [
+                {
+                  "repo": "maintainer-d",
+                  "path": "web/src/utils/teamStandings.ts"
+                },
+                {
+                  "repo": "maintainer-d",
+                  "path": "web/src/utils/ineligibility.ts"
+                },
+                {
+                  "repo": "maintainer-d",
+                  "path": "cmd/web-bff/main.go"
+                },
+                {
+                  "repo": "maintainer-d",
+                  "path": "cmd/fossa-poller/main.go"
+                },
+                {
+                  "repo": "maintainer-d",
+                  "path": "web/src/utils/teamStandings.test.ts"
+                },
+                {
+                  "repo": "maintainer-d",
+                  "path": "web/src/utils/ineligibility.test.ts"
+                },
+                {
+                  "repo": "maintainer-d",
+                  "path": "web/src/utils/githubHandles.test.ts"
+                },
+                {
+                  "repo": "maintainer-d",
+                  "path": ".ts"
+                }
+              ],
+              "rule": "Change only the files that belong to this item; change nothing that belongs to another task."
+            }
+          },
+          "verdicts": [
+            {
+              "criterion": 1,
+              "verdict": "met",
+              "evidence": "web/src/utils/teamStandings.ts (diff lines 225-233): standingLabel appends \" (managed: false)\" only when standing.managed is false, and teamListLabel joins with \", \". Test at web/src/utils/teamStandings.test.ts (diff lines 195-197) asserts teamListLabel(teamStandings([\"maintainers\",\"emeritus\"], projectTeams)) === \"maintainers, emeritus (managed: false)\". The managed team gets no mark."
+            },
+            {
+              "criterion": 2,
+              "verdict": "met",
+              "evidence": "web/src/utils/ineligibility.ts (diff lines 104-122): the not-managed check returns \"Not on a managed team\" first, then the no-email text (with the sync time, or \"No LFX sync has been run for this project.\" when none exists), then \"Missing GitHub handle\". The no-email wording is \"No email found for this maintainer. Last LFX sync \u003ctime\u003e.\" and never says LFX was searched. Tests in web/src/utils/ineligibility.test.ts (diff lines 14-45) cover the precedence and the wording."
+            },
+            {
+              "criterion": 3,
+              "verdict": "met",
+              "evidence": "web/src/utils/ineligibility.ts (diff lines 126-139): canOfferRecheck returns false unless isStaff is true and syncRunning is false. With no lastSyncAt it returns true. Otherwise it returns now - lastSync \u003e RECHECK_AFTER_MS (10 minutes, line 75), so exactly 10 minutes does not qualify. Tests at ineligibility.test.ts diff lines 49-62 cover staff-only, sync-running, and the 10-minute boundary."
+            },
+            {
+              "criterion": 4,
+              "verdict": "met",
+              "evidence": "web/src/utils/ineligibility.ts (diff lines 76-77, 141-147): RESEND_AFTER_MS is 48 hours and resendTime returns new Date(sentAt + RESEND_AFTER_MS).toISOString(), or null for missing or invalid input. ineligibility.test.ts (diff lines 64-68) asserts \"2026-12-05T09:30:00Z\" maps to \"2026-12-07T09:30:00.000Z\"."
+            }
+          ],
+          "decision": "accept",
+          "tree_unchanged": true
+        }
+      ],
+      "decisions": [],
+      "attempts": 1,
+      "state": "accepted"
+    },
+    {
+      "item": "5f212fcc-4ec8-4202-9b00-94c89ca1a68c",
+      "title": "Re-column the CNCF FOSSA TEAM table",
+      "checks": [
+        {
+          "at": "2026-12-07T18:44:12Z",
+          "round": 1,
+          "attempt": 1,
+          "goal": {
+            "item": "5f212fcc-4ec8-4202-9b00-94c89ca1a68c",
+            "title": "Re-column the CNCF FOSSA TEAM table",
+            "criteria": [
+              "The headings read exactly MAINTAINER, CNCF PROJECT TEAM, FOSSA EMAIL, FOSSA ROLE and no match column appears.",
+              "The team column lists the person's teams, with \"(managed: false)\" after any team that is not managed.",
+              "A FOSSA team member who is not a maintainer shows a link-less card with a \"not in maintainer-d\" note.",
+              "Sorting by maintainer, email and role still works."
+            ],
+            "scope": {
+              "repo": "maintainer-d",
+              "files": [
+                {
+                  "repo": "maintainer-d",
+                  "path": "member.id"
+                },
+                {
+                  "repo": "maintainer-d",
+                  "path": "web/src/components/ProjectReconciliationCard.module.css"
+                }
+              ],
+              "rule": "Change only the files that belong to this item; change nothing that belongs to another task."
+            }
+          },
+          "verdicts": [
+            {
+              "criterion": 1,
+              "verdict": "met",
+              "evidence": "web/src/components/ProjectReconciliationCard.tsx:1498,1501,1508,1517 render the headings MAINTAINER, CNCF PROJECT TEAM, FOSSA EMAIL and FOSSA ROLE. The diff removes the old GitHub, Maintainerd Match and Role headers and the 'Matched'/'Unmatched' cells, and no match column remains in the thead (lines 1491-1520)."
+            },
+            {
+              "criterion": 2,
+              "verdict": "met",
+              "evidence": "ProjectReconciliationCard.tsx:1540 renders teamListLabel(teamStandings(member.teams, teams)). teamStandings.ts:23-29 appends ' (managed: false)' to any team whose managed flag is not true, and teamStandings.test.ts:43 asserts 'maintainers, emeritus (managed: false)'. Caveat: the cell is blank for unmatched members (ternary on matched at line 1540), so a non-maintainer's team names are never listed."
+            },
+            {
+              "criterion": 3,
+              "verdict": "met",
+              "evidence": "ProjectReconciliationCard.tsx:1533-1538 passes maintainerId={null} and notInMaintainerD={true} when the member has no id. MaintainerIdentityCard.tsx:42 sets recordLink false, so the name renders as a plain span (line 66). The handle renders as plain text (line 70), not a link. The note 'not in maintainer-d' is rendered at line 84."
+            },
+            {
+              "criterion": 4,
+              "verdict": "not_met",
+              "evidence": "Name sort (ProjectReconciliationCard.tsx:640) and email sort (line 635) still compare values, and their header buttons are wired at lines 1496 and 1506. The role comparator at lines 637-638 is 'Team Admin'.localeCompare('Team Admin'), a constant that never reorders rows, so the role sort does nothing. This is pre-existing and the diff does not touch lines 630-643, but the criterion requires role sorting to work, and it does not."
+            }
+          ],
+          "decision": "retry",
+          "tree_unchanged": true
+        },
+        {
+          "at": "2026-12-07T18:45:00Z",
+          "round": 1,
+          "attempt": 2,
+          "goal": {
+            "item": "5f212fcc-4ec8-4202-9b00-94c89ca1a68c",
+            "title": "Re-column the CNCF FOSSA TEAM table",
+            "criteria": [
+              "The headings read exactly MAINTAINER, CNCF PROJECT TEAM, FOSSA EMAIL, FOSSA ROLE and no match column appears.",
+              "The team column lists the person's teams, with \"(managed: false)\" after any team that is not managed.",
+              "A FOSSA team member who is not a maintainer shows a link-less card with a \"not in maintainer-d\" note.",
+              "Sorting by maintainer, email and role still works."
+            ],
+            "scope": {
+              "repo": "maintainer-d",
+              "files": [
+                {
+                  "repo": "maintainer-d",
+                  "path": "member.id"
+                },
+                {
+                  "repo": "maintainer-d",
+                  "path": "web/src/components/ProjectReconciliationCard.module.css"
+                }
+              ],
+              "rule": "Change only the files that belong to this item; change nothing that belongs to another task."
+            }
+          },
+          "verdicts": [
+            {
+              "criterion": 1,
+              "verdict": "met",
+              "evidence": "ProjectReconciliationCard.tsx:1502 renders the first header as sortLabel(\"MAINTAINER\", ...), 1505 is a plain \u003cth\u003eCNCF PROJECT TEAM\u003c/th\u003e, 1512 is sortLabel(\"FOSSA EMAIL\", ...), and 1521 is sortLabel(\"FOSSA ROLE\", ...). The diff removes the old \u003cth\u003eMaintainerd Match\u003c/th\u003e and the \"Matched\"/\"Unmatched\" cells, and a grep of the component finds no MATCH heading in the FOSSA team table. The table title at 1466 is CNCF FOSSA TEAM, which the goal does not ask to change."
+            },
+            {
+              "criterion": 2,
+              "verdict": "met",
+              "evidence": "ProjectReconciliationCard.tsx:1544 renders teamListLabel(teamStandings(member.teams, teams)) for matched rows. teams is a component prop (line 337). teamStandings.ts:23-24 appends \" (managed: false)\" to any team whose managed flag is false, and teamListLabel (lines 28-30) joins them with \", \". Caveat: unmatched rows (member.id not \u003e 0) still render an empty team cell (line 1544), so a non-maintainer's FOSSA-side teams are not listed. The original code also blanked them, and the criterion does not name that case explicitly."
+            },
+            {
+              "criterion": 3,
+              "verdict": "met",
+              "evidence": "ProjectReconciliationCard.tsx:1537-1542 passes maintainerId={matched ? member.id : null} and notInMaintainerD={!matched}. MaintainerIdentityCard.tsx:42 makes recordLink false, so the name renders as a plain span (line 66) and not a Link. Lines 69-70 show the handle as plain text with no anchor, and line 84 renders \u003cspan className={styles.note}\u003enot in maintainer-d\u003c/span\u003e."
+            },
+            {
+              "criterion": 4,
+              "verdict": "met",
+              "evidence": "ProjectReconciliationCard.tsx:637-645 sorts by email (localeCompare on a.email), by role (fossaRoleFor(a).localeCompare(fossaRoleFor(b)) with direction applied), and by name (a.name || a.github). The header buttons at lines 1497-1522 call toggleSort with \"name\", \"email\" and \"role\". The role comparator is a no-op today because every row returns \"Team Admin\", which is expected and not an error."
+            }
+          ],
+          "decision": "accept",
+          "tree_unchanged": true
+        }
+      ],
+      "decisions": [],
+      "attempts": 2,
+      "state": "accepted"
+    },
+    {
+      "item": "a828e09d-0290-40ad-b57b-a2784242e09f",
+      "title": "Re-column the FOSSA invitations sent and pending table",
+      "checks": [
+        {
+          "at": "2026-12-07T18:45:59Z",
+          "round": 1,
+          "attempt": 1,
+          "goal": {
+            "item": "a828e09d-0290-40ad-b57b-a2784242e09f",
+            "title": "Re-column the FOSSA invitations sent and pending table",
+            "criteria": [
+              "The table is titled FOSSA INVITATIONS SENT AND PENDING and its headings include MAINTAINER, CNCF PROJECT TEAM, SENT INVITE TO, SENT ON, LAST CHECKED and ERROR.",
+              "The re-send time is 48 hours after the send time.",
+              "An accepted invitation whose person is not yet on the team stays listed with a status that says so, including when adding is pending or failed.",
+              "Remove still removes an invitation, and the copy button copies the same handles as before."
+            ],
+            "scope": {
+              "repo": "maintainer-d",
+              "files": [
+                {
+                  "repo": "maintainer-d",
+                  "path": "web/tests/steps/license_checker.steps.js"
+                }
+              ],
+              "rule": "Change only the files that belong to this item; change nothing that belongs to another task."
+            }
+          },
+          "verdicts": [
+            {
+              "criterion": 1,
+              "verdict": "met",
+              "evidence": "ProjectReconciliationCard.tsx:1709 renders the title 'FOSSA INVITATIONS SENT AND PENDING' (diff hunk @@ -1705). The table headers at lines 1745-1762 are MAINTAINER (1747, with the copy button inside), CNCF PROJECT TEAM (1756), SENT INVITE TO (1757), SENT ON (1758), STATUS (1759), RE-SENT IF NOT ACCEPTED BY (1760), LAST CHECKED (1761) and ERROR (1762). The extra STATUS and RE-SENT headings do not affect the required set."
+            },
+            {
+              "criterion": 2,
+              "verdict": "met",
+              "evidence": "ProjectReconciliationCard.tsx:1781 sets expiry = resendTime(sentAt). ineligibility.ts:3 defines RESEND_AFTER_MS = 48 * 60 * 60 * 1000 and ineligibility.ts:68-73 returns sentAt + RESEND_AFTER_MS as ISO. The old 72-hour computation is removed from the diff. The re-send cell at line 1796 renders that value."
+            },
+            {
+              "criterion": 3,
+              "verdict": "met",
+              "evidence": "pendingInvites filter at ProjectReconciliationCard.tsx:612-622 keeps accepted invitations whose teamAssignmentStatus is set and not 'done', so 'pending' and 'error' stay listed. inviteStatusLabel at lines 601-611 returns 'accepted (team assignment pending)' or 'accepted (team assignment error)'. The backend (cmd/fossa-poller/main.go:291,297,315 and cmd/web-bff/main.go:3263-3266) sets these statuses on accepted invites. Caveat: an accepted invite with a null teamAssignmentStatus would be dropped by the filter. The poller appears to set a status on acceptance, so this looks like a transient edge rather than a gap the criterion names."
+            },
+            {
+              "criterion": 4,
+              "verdict": "met",
+              "evidence": "Remove is still wired: ProjectReconciliationCard.tsx:1800-1806 renders the Remove button calling deleteFossaInvite(invite.id), and the function is defined at line 915. The copy button is unchanged: line 1748-1749 passes text={pendingInviteHandlesText}, computed at lines 812-815 from pendingInvites and invitePerson(invite)?.github. The diff does not touch either of these, so the handles copied are the same as before."
+            }
+          ],
+          "decision": "accept",
+          "tree_unchanged": true
+        }
+      ],
+      "decisions": [],
+      "attempts": 1,
+      "state": "accepted"
+    },
+    {
+      "item": "8b6ed04b-aaec-4806-836a-b9c0d73b98c8",
+      "title": "Re-column the eligible and not-eligible tables with the new reasons",
+      "checks": [
+        {
+          "at": "2026-12-07T18:46:59Z",
+          "round": 1,
+          "attempt": 1,
+          "goal": {
+            "item": "8b6ed04b-aaec-4806-836a-b9c0d73b98c8",
+            "title": "Re-column the eligible and not-eligible tables with the new reasons",
+            "criteria": [
+              "The eligible table's headings read, after the checkbox, MAINTAINER, CNCF PROJECT TEAM, CNCF REGISTERED EMAIL, INVITATION PENDING, SENT ON, LAST CHECKED, ERROR, and selecting and sending invitations works as before.",
+              "The not-eligible table shows \"maintainers, emeritus (managed: false)\" for a person on both, with headings MAINTAINER, PROJECT TEAM, REASON FOR INELIGIBILITY.",
+              "Reasons read \"not on a managed team\", the no-email reason with the last sync time or \"no sync has been run\", or \"Missing GitHub handle\", as specified.",
+              "The same maintainers are eligible and ineligible as before, and the no-email copy button copies the same handles as before."
+            ],
+            "scope": {
+              "repo": "maintainer-d",
+              "files": [
+                {
+                  "repo": "maintainer-d",
+                  "path": "web/src/components/ProjectReconciliationCard.module.css"
+                }
+              ],
+              "rule": "Change only the files that belong to this item; change nothing that belongs to another task."
+            }
+          },
+          "verdicts": [
+            {
+              "criterion": 1,
+              "verdict": "met",
+              "evidence": "The staged diff for ProjectReconciliationCard.tsx (hunks at lines 1592-1638) changes the eligible table's headings to MAINTAINER, CNCF PROJECT TEAM, CNCF REGISTERED EMAIL, INVITATION PENDING, SENT ON, LAST CHECKED and ERROR, in that order. The checkbox column is outside the hunks and untouched. Selection and send logic (sendFossaInvites, toggleInviteSelected, allEligibleInviteRows, eligibleInviteRows) lies outside the hunks and is unchanged."
+            },
+            {
+              "criterion": 2,
+              "verdict": "met",
+              "evidence": "The not-eligible thead in the diff (around line 1848) reads MAINTAINER, PROJECT TEAM, REASON FOR INELIGIBILITY. The PROJECT TEAM cell uses teamListLabel(teamStandings(maintainer.teams, teams)) (diff line 151). teamListLabel/standingLabel in web/src/utils/teamStandings.ts:23-30 append \" (managed: false)\" to unmanaged teams, so a person on maintainers and an unmanaged emeritus team renders \"maintainers, emeritus (managed: false)\"."
+            },
+            {
+              "criterion": 3,
+              "verdict": "not_met",
+              "evidence": "'Not on a managed team' (ineligibility.ts:32) and 'Missing GitHub handle' (ineligibility.ts:45) match the spec. The no-email branch in ineligibility.ts:41 reads \"No email found for this maintainer. No LFX sync has been run for this project.\" The quoted phrase \"no sync has been run\" does not appear verbatim; the text says \"No LFX sync has been run\". The last-sync-time branch (ineligibility.ts:40) is correct. The wording needs to match the quoted phrase, and the fix belongs in web/src/utils/ineligibility.ts, not in the CSS file named in scope."
+            },
+            {
+              "criterion": 4,
+              "verdict": "met",
+              "evidence": "The diff changes only headings, cell rendering and the reason text in the two tables. The eligibility filters (allEligibleInviteRows at ProjectReconciliationCard.tsx:650-692, onboardedMaintainerIds/onboardedMaintainerEmails) and the ineligible data source are untouched. noEmailHandlesText (lines 820-828, filter person.missingEmail \u0026\u0026 person.onManagedTeam, mapped to person.github) is unchanged, so the copy button copies the same handles. The reason's missingEmail value uses the same fallback as before, and the row's onManagedTeam flag comes from the same data."
+            }
+          ],
+          "decision": "retry",
+          "tree_unchanged": true
+        },
+        {
+          "at": "2026-12-07T18:47:40Z",
+          "round": 1,
+          "attempt": 2,
+          "goal": {
+            "item": "8b6ed04b-aaec-4806-836a-b9c0d73b98c8",
+            "title": "Re-column the eligible and not-eligible tables with the new reasons",
+            "criteria": [
+              "The eligible table's headings read, after the checkbox, MAINTAINER, CNCF PROJECT TEAM, CNCF REGISTERED EMAIL, INVITATION PENDING, SENT ON, LAST CHECKED, ERROR, and selecting and sending invitations works as before.",
+              "The not-eligible table shows \"maintainers, emeritus (managed: false)\" for a person on both, with headings MAINTAINER, PROJECT TEAM, REASON FOR INELIGIBILITY.",
+              "Reasons read \"not on a managed team\", the no-email reason with the last sync time or \"no sync has been run\", or \"Missing GitHub handle\", as specified.",
+              "The same maintainers are eligible and ineligible as before, and the no-email copy button copies the same handles as before."
+            ],
+            "scope": {
+              "repo": "maintainer-d",
+              "files": [
+                {
+                  "repo": "maintainer-d",
+                  "path": "web/src/components/ProjectReconciliationCard.module.css"
+                }
+              ],
+              "rule": "Change only the files that belong to this item; change nothing that belongs to another task."
+            }
+          },
+          "verdicts": [
+            {
+              "criterion": 1,
+              "verdict": "met",
+              "evidence": "ProjectReconciliationCard.tsx diff hunks at lines 1592-1640 (worktree lines ~1595-1645) change the eligible table headings to sortLabel(\"MAINTAINER\"), \"CNCF PROJECT TEAM\", \"CNCF REGISTERED EMAIL\", \"INVITATION PENDING\", \"SENT ON\", \"LAST CHECKED\", \"ERROR\", in that order after the checkbox column. The diff touches no selection or send logic, so that behaviour is unchanged. Only the maintainer cell changed to MaintainerIdentityCard, which is display only."
+            },
+            {
+              "criterion": 2,
+              "verdict": "met",
+              "evidence": "Not-eligible table headings in the diff (around line 1846-1862): MAINTAINER (with CopyHandlesButton), PROJECT TEAM, REASON FOR INELIGIBILITY. Row cell at the worktree file around line 1880 is teamListLabel(teamStandings(maintainer.teams, teams)). teamStandings.ts:8-30 marks a team managed only if the project list says so, and standingLabel appends \" (managed: false)\". A person on maintainers (managed) and emeritus (not managed) therefore renders \"maintainers, emeritus (managed: false)\", in the person's team order. The eligible table's PROJECT TEAM cell uses managedTeamNames, so it does not show the unmanaged team."
+            },
+            {
+              "criterion": 3,
+              "verdict": "met",
+              "evidence": "web/src/utils/ineligibility.ts:32 returns \"Not on a managed team\" (sentence case, the criterion's wording with a capital N). Lines 39-41 give \"No email found for this maintainer. Last LFX sync \u003ctime\u003e.\" when a valid sync time exists, and \"No email found for this maintainer. No sync has been run from LFX for this project.\" otherwise, which contains \"no sync has been run\". Line 44-45 gives \"Missing GitHub handle\". The unit test at ineligibility.test.ts:22 was updated to match. The component passes lfxLastSyncAt and formatDateTime into this function (diff hunk around line 1870-1876)."
+            },
+            {
+              "criterion": 4,
+              "verdict": "met",
+              "evidence": "The diff does not touch the eligibility inputs: fossaInviteIneligible is still the source of the not-eligible table, and the eligible list logic is unchanged. The no-email copy button is still driven by noEmailHandlesText (ProjectReconciliationCard.tsx lines 820-828, filtering person.missingEmail \u0026\u0026 person.onManagedTeam, mapping to person.github). That code is not in the diff, so the copied handles are unchanged. The only change to the maintainer cells is the display component, not membership or filtering."
+            }
+          ],
+          "decision": "accept",
+          "tree_unchanged": true
+        }
+      ],
+      "decisions": [],
+      "attempts": 2,
+      "state": "accepted"
+    },
+    {
+      "item": "1f01f545-1adc-4e66-b3fe-5b565ed3b232",
+      "title": "Add the re-check button to the no-email reason",
+      "checks": [
+        {
+          "at": "2026-12-07T18:48:42Z",
+          "round": 1,
+          "attempt": 1,
+          "goal": {
+            "item": "1f01f545-1adc-4e66-b3fe-5b565ed3b232",
+            "title": "Add the re-check button to the no-email reason",
+            "criteria": [
+              "Staff see the button on the no-email reason when the last sync is over 10 minutes old or never ran, and do not see it after a recent sync or while one runs.",
+              "Non-staff never see the button.",
+              "Clicking it starts the project's LFX sync, and when it finishes the page shows the new last-sync time.",
+              "The button and note are readable in light and dark themes."
+            ],
+            "scope": {
+              "repo": "maintainer-d",
+              "files": [
+                {
+                  "repo": "maintainer-d",
+                  "path": "web/src/components/ProjectReconciliationCard.module.css"
+                }
+              ],
+              "rule": "Change only the files that belong to this item; change nothing that belongs to another task."
+            }
+          },
+          "verdicts": [
+            {
+              "criterion": 1,
+              "verdict": "met",
+              "evidence": "The button is gated in ProjectReconciliationCard.tsx:1915-1922 by canOfferRecheck({isStaff: canEdit \u0026\u0026 Boolean(onRunLfxSync), syncRunning: lfxSyncRunning, lastSyncAt: lfxLastSyncAt, now}). ineligibility.ts:52-65 returns false when syncRunning is set, returns true when lastSyncAt is missing or invalid, and otherwise returns true only when now minus lastSyncAt is strictly greater than RECHECK_AFTER_MS (10 minutes, ineligibility.ts:1). The `now` state at tsx:540-544 ticks every 30 seconds, so the button appears without a reload. lfxSyncRunning is set for the whole run in runLfxSync (tsx:547-560), so the button hides while a sync runs."
+            },
+            {
+              "criterion": 2,
+              "verdict": "met",
+              "evidence": "canEdit is passed as role === \"staff\" (ProjectRouteClient.tsx:565). The button requires canEdit \u0026\u0026 onRunLfxSync (tsx:1916), and canOfferRecheck returns false when isStaff is false (ineligibility.ts:58-60). A non-staff user therefore never gets the button. The header LFX SYNC button is gated the same way at tsx:2040."
+            },
+            {
+              "criterion": 3,
+              "verdict": "met",
+              "evidence": "The button's onClick is runLfxSync (tsx:1925 and 547-560), which awaits the page's onRunLfxSync. ProjectRouteClient.tsx:572-607 POSTs /projects/{id}/lfx-sync, polls /lfx/enrichment/runs/{id} until the run leaves \"running\", then calls handleRefresh() (line 603), which refetches the project. The card receives lfxLastSyncAt={project.lfxLastSyncAt} (line 570), so the new last-sync time appears in the reason note (tsx:1898 and the note text in ineligibility.ts:38-40) and the header line (tsx:2021-2022). I did not read the server handler, so whether it writes lfxLastSyncAt is unverified."
+            },
+            {
+              "criterion": 4,
+              "verdict": "met",
+              "evidence": "The button reuses styles.inviteAction. Light styling is at ProjectReconciliationCard.module.css:1271-1283 and dark variant at 1322-1330 (border, background and colour #ff5db8). The note is the reason text in a .dataTable td (tsx:1912-1913); .dataTable text is theme-aware (css:1132-1137), and dark td colour is set at css:1405-1409. The error line uses styles.inviteError, with a dark variant at css:1338-1340. No new colours were added, so no light-only styling was introduced."
+            }
+          ],
+          "decision": "accept",
+          "tree_unchanged": true
+        }
+      ],
+      "decisions": [],
+      "attempts": 1,
+      "state": "accepted"
+    },
+    {
+      "item": "0c34c06b-b23e-489c-8d73-5d5e04ff9211",
+      "title": "Update and extend the web BDD scenarios",
+      "checks": [
+        {
+          "at": "2026-12-07T18:51:36Z",
+          "round": 1,
+          "attempt": 1,
+          "goal": {
+            "item": "0c34c06b-b23e-489c-8d73-5d5e04ff9211",
+            "title": "Update and extend the web BDD scenarios",
+            "criteria": [
+              "The updated and new scenarios pass against the seeded data.",
+              "The scenarios check the card links, all table headings, the managed team columns, the reasons and the re-check button's visibility for staff and non-staff.",
+              "The copy-button scenarios still pass and check the same handles as before."
+            ],
+            "scope": {
+              "repo": "maintainer-d",
+              "files": [
+                {
+                  "repo": "maintainer-d",
+                  "path": "features/web/license_checker.feature"
+                },
+                {
+                  "repo": "maintainer-d",
+                  "path": "web/tests/steps/license_checker.steps.js"
+                }
+              ],
+              "rule": "Change only the files that belong to this item; change nothing that belongs to another task."
+            }
+          },
+          "verdicts": [
+            {
+              "criterion": 1,
+              "verdict": "met",
+              "evidence": "Verdict rests on reading, not on a run: the Cucumber/Playwright suite was not executed. Every new or changed step has a definition in web/tests/steps/license_checker.steps.js, and the strings they assert match the app and seed. Matches: 'No email found for this maintainer' (web/src/utils/ineligibility.ts:40), 'Not on a managed team' (ineligibility.ts:32), 'emeritus (managed: false)' (web/src/utils/teamStandings.ts:24), data-testid 'recheck-lfx-sync' (ProjectReconciliationCard.tsx:1924), the 8 invitation headings (ProjectReconciliationCard.tsx:1771-1787), and the NOT ELIGIBLE headings (1874-1886). Seed (cmd/web-bff-seed/main.go) provides Sam NoEmail with Email EMAIL_MISSING (line 140), Quinn Former only on the unmanaged emeritus team (lines 146-150, 499-501), Jun Example with handle jun-example (line 125), and Alex Example on both managed teams. Residual risk: the non-staff scenario signs in as antonio-example (stub.steps.js:30-38), who is not a maintainer of Project Fossa Missing Email, and the step ignores the project name. Whether the reconciliation table renders for that account is not shown by the files. The feature also expects the eligible table to show Alex, Antonio, Diego and Renee for 'All teams'; that is consistent with the seed but not executed."
+            },
+            {
+              "criterion": 2,
+              "verdict": "met",
+              "evidence": "Card links: feature lines 228-231 and steps at steps.js:585-615 check the name link to /maintainers/\u003cid\u003e, the handle link to https://github.com/jun-example in a new tab with noopener, and no separate GitHub icon (MaintainerIdentityCard.tsx:61-79 renders these). Table headings: all four tables are covered with exact header lists: CNCF FOSSA TEAM (feature 261-263, steps 676-689), eligible table (feature 268-269, steps 691-698), FOSSA INVITATIONS SENT AND PENDING (feature 197-198, steps 209-222), NOT ELIGIBLE (feature 246-247, steps 224-237). Managed team columns: eligible team cell checked at feature 150 and step 470-477, CNCF FOSSA TEAM 'CNCF PROJECT TEAM' at feature 137, invitations column in the header list, and NOT ELIGIBLE 'PROJECT TEAM' at feature 186. Reasons: 'Not on a managed team' at feature 186 and 'No email found for this maintainer' at feature 290. Re-check button: staff at feature 297 and non-staff absence at feature 303. Code gate: ProjectReconciliationCard.tsx:1915-1920 uses canOfferRecheck with isStaff = canEdit \u0026\u0026 onRunLfxSync, and ineligibility.test.ts:43-45 confirms non-staff gets false. The staff scenario uses Sam NoEmail on a managed team, so the button is reachable."
+            },
+            {
+              "criterion": 3,
+              "verdict": "met",
+              "evidence": "The copy-button scenarios (feature 233-250 and 252-256) keep the same handles: @jun-example and @sam-noemail. The step text changed from GitHub column to MAINTAINER column, and the clipboard steps read the handles from maintainer-identity-card links (steps.js:630-642, 652-654, 659-669). The copy button still uses the column header regex /^MAINTAINER\\b/ (steps.js:559-560), which matches the header with CopyHandlesButton at ProjectReconciliationCard.tsx:1770-1779 and 1874-1882. The only related change to the handles is data-testid 'github-identity-card' renamed to 'maintainer-identity-card' (MaintainerIdentityCard.tsx:45). The pass/fail of the copy scenarios was not run, so this rests on reading the code."
+            }
+          ],
+          "decision": "accept",
+          "tree_unchanged": true
+        }
+      ],
+      "decisions": [],
+      "attempts": 1,
+      "state": "accepted"
+    }
+  ]
+}

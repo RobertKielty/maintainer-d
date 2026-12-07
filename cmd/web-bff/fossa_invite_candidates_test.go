@@ -118,3 +118,39 @@ func TestClassifyIneligibleMaintainers_NotOnManagedTeam(t *testing.T) {
 		t.Fatalf("expected dana's teams to be an empty, non-nil slice, got %#v", entry.Teams)
 	}
 }
+
+func TestClassifyIneligibleMaintainersFlagsMissingEmailAndManagedTeam(t *testing.T) {
+	managedNoEmail := model.Maintainer{Name: "Mia Managed", Email: "", GitHubAccount: "mia"}
+	managedNoEmail.ID = 1
+	managedPlaceholder := model.Maintainer{Name: "Pat Placeholder", Email: "EMAIL_MISSING", GitHubAccount: "pat"}
+	managedPlaceholder.ID = 2
+	managedNoHandle := model.Maintainer{Name: "Nola NoHandle", Email: "nola@example.org", GitHubAccount: "GITHUB_MISSING"}
+	managedNoHandle.ID = 3
+	emeritusNoEmail := model.Maintainer{Name: "Eli Emeritus", Email: "", GitHubAccount: "eli"}
+	emeritusNoEmail.ID = 4
+
+	standings := map[uint]model.Standing{
+		managedNoEmail.ID:     model.StandingActive,
+		managedPlaceholder.ID: model.StandingActive,
+		managedNoHandle.ID:    model.StandingActive,
+		emeritusNoEmail.ID:    model.StandingEmeritus,
+	}
+	got := classifyIneligibleMaintainers([]model.Maintainer{managedNoEmail, managedPlaceholder, managedNoHandle, emeritusNoEmail}, standings, nil)
+
+	byID := make(map[uint]fossaInviteIneligibleSummary, len(got))
+	for _, entry := range got {
+		byID[entry.ID] = entry
+	}
+	if e := byID[managedNoEmail.ID]; !e.MissingEmail || !e.OnManagedTeam {
+		t.Fatalf("managed maintainer with no email must be flagged on both counts: %+v", e)
+	}
+	if e := byID[managedPlaceholder.ID]; !e.MissingEmail || !e.OnManagedTeam {
+		t.Fatalf("the EMAIL_MISSING placeholder counts as a missing email: %+v", e)
+	}
+	if e := byID[managedNoHandle.ID]; e.MissingEmail || !e.OnManagedTeam {
+		t.Fatalf("a managed maintainer with an email is not missing one: %+v", e)
+	}
+	if e := byID[emeritusNoEmail.ID]; !e.MissingEmail || e.OnManagedTeam {
+		t.Fatalf("an unmanaged maintainer must not be flagged as on a managed team: %+v", e)
+	}
+}

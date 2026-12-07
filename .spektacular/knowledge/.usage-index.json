@@ -1,0 +1,270 @@
+{
+  "version": 1,
+  "entries": {
+    "decisions/assume-every-maintainer-on-a-team.md": {
+      "created": "2026-12-07T18:26:18.435003587Z",
+      "tracked_since": "2026-12-07T18:26:18.435003587Z",
+      "discoveries": {
+        "count": 0
+      },
+      "retrievals": {
+        "count": 2,
+        "last": "2026-12-07T18:35:55.616982872Z",
+        "recent": [
+          {
+            "at": "2026-12-07T18:31:46.601762193Z",
+            "workflow": "plan",
+            "spec": "20261207172433-8b1e4f31-fossa-tables-maintainer-identity-columns"
+          },
+          {
+            "at": "2026-12-07T18:35:55.616982872Z",
+            "workflow": "plan",
+            "spec": "20261207172433-8b1e4f31-fossa-tables-maintainer-identity-columns"
+          }
+        ]
+      }
+    },
+    "decisions/project-teams-standing-from-project-file.md": {
+      "created": "2026-12-02T12:53:39.590126436Z",
+      "tracked_since": "2026-12-02T12:53:39.590126436Z",
+      "discoveries": {
+        "count": 4,
+        "last": "2026-12-07T18:26:10.686061366Z",
+        "recent": [
+          {
+            "at": "2026-12-04T21:11:25.722801102Z"
+          },
+          {
+            "at": "2026-12-07T15:16:37.15971766Z"
+          },
+          {
+            "at": "2026-12-07T15:16:46.572663246Z"
+          },
+          {
+            "at": "2026-12-07T18:26:10.686061366Z"
+          }
+        ]
+      },
+      "retrievals": {
+        "count": 2,
+        "last": "2026-12-07T15:16:46.611774507Z",
+        "recent": [
+          {
+            "at": "2026-12-04T12:36:26.60958399Z"
+          },
+          {
+            "at": "2026-12-07T15:16:46.611774507Z",
+            "workflow": "plan",
+            "spec": "20261207144952-73e416a4-fossa-pending-invites-github-ids"
+          }
+        ]
+      }
+    },
+    "gotchas/dot-project-per-repo-entries-flatten.md": {
+      "created": "2026-12-02T12:53:39.555044308Z",
+      "tracked_since": "2026-12-02T12:53:39.555044308Z",
+      "discoveries": {
+        "count": 4,
+        "last": "2026-12-07T18:26:10.686061366Z",
+        "recent": [
+          {
+            "at": "2026-12-04T21:11:25.722801102Z"
+          },
+          {
+            "at": "2026-12-04T21:13:57.320034209Z"
+          },
+          {
+            "at": "2026-12-07T15:16:37.15971766Z"
+          },
+          {
+            "at": "2026-12-07T18:26:10.686061366Z"
+          }
+        ]
+      },
+      "retrievals": {
+        "count": 1,
+        "last": "2026-12-04T12:36:26.614450027Z",
+        "recent": [
+          {
+            "at": "2026-12-04T12:36:26.614450027Z"
+          }
+        ]
+      }
+    },
+    "gotchas/legacy-cleanup-scripts-need-migrated-schema.md": {
+      "created": "2026-12-02T12:53:39.574045564Z",
+      "tracked_since": "2026-12-02T12:53:39.574045564Z",
+      "discoveries": {
+        "count": 2,
+        "last": "2026-12-07T15:16:37.184743686Z",
+        "recent": [
+          {
+            "at": "2026-12-07T15:16:37.15971766Z"
+          },
+          {
+            "at": "2026-12-07T15:16:37.184743686Z"
+          }
+        ]
+      },
+      "retrievals": {
+        "count": 1,
+        "last": "2026-12-04T12:36:26.619007724Z",
+        "recent": [
+          {
+            "at": "2026-12-04T12:36:26.619007724Z"
+          }
+        ]
+      }
+    },
+    "gotchas/migrate-schema-safe-scales-only-maintainerd.md": {
+      "created": "2026-12-02T12:53:39.564564748Z",
+      "tracked_since": "2026-12-02T12:53:39.564564748Z",
+      "discoveries": {
+        "count": 1,
+        "last": "2026-12-07T15:16:37.137282115Z",
+        "recent": [
+          {
+            "at": "2026-12-07T15:16:37.137282115Z"
+          }
+        ]
+      },
+      "retrievals": {
+        "count": 1,
+        "last": "2026-12-04T12:36:26.6234962Z",
+        "recent": [
+          {
+            "at": "2026-12-04T12:36:26.6234962Z"
+          }
+        ]
+      }
+    },
+    "gotchas/project-history-not-all-in-audit-log.md": {
+      "created": "2026-12-04T21:14:14.278698282Z",
+      "tracked_since": "2026-12-04T21:14:14.278698282Z",
+      "discoveries": {
+        "count": 0
+      },
+      "retrievals": {
+        "count": 0
+      }
+    },
+    "gotchas/project-teams-backfill-log-counts.md": {
+      "created": "2026-12-02T11:33:32.521635601Z",
+      "tracked_since": "2026-12-02T11:33:32.521635601Z",
+      "discoveries": {
+        "count": 6,
+        "last": "2026-12-04T21:13:57.320034209Z",
+        "recent": [
+          {
+            "at": "2026-12-02T12:53:04.654383412Z"
+          },
+          {
+            "at": "2026-12-02T12:53:04.660461507Z"
+          },
+          {
+            "at": "2026-12-02T12:53:04.671563542Z"
+          },
+          {
+            "at": "2026-12-02T12:53:04.677064762Z"
+          },
+          {
+            "at": "2026-12-04T21:11:25.722801102Z"
+          },
+          {
+            "at": "2026-12-04T21:13:57.320034209Z"
+          }
+        ]
+      },
+      "retrievals": {
+        "count": 1,
+        "last": "2026-12-04T12:36:26.732687062Z",
+        "recent": [
+          {
+            "at": "2026-12-04T12:36:26.732687062Z"
+          }
+        ]
+      }
+    },
+    "gotchas/restore-prod-dump-needs-unaccent.md": {
+      "created": "2026-12-02T11:33:32.49787679Z",
+      "tracked_since": "2026-12-02T11:33:32.49787679Z",
+      "discoveries": {
+        "count": 4,
+        "last": "2026-12-04T21:11:25.722801102Z",
+        "recent": [
+          {
+            "at": "2026-12-02T11:33:32.542059308Z"
+          },
+          {
+            "at": "2026-12-02T11:53:36.808585002Z"
+          },
+          {
+            "at": "2026-12-02T12:53:04.671563542Z"
+          },
+          {
+            "at": "2026-12-04T21:11:25.722801102Z"
+          }
+        ]
+      },
+      "retrievals": {
+        "count": 1,
+        "last": "2026-12-04T12:36:26.737219792Z",
+        "recent": [
+          {
+            "at": "2026-12-04T12:36:26.737219792Z"
+          }
+        ]
+      }
+    },
+    "gotchas/run-local-web-prerequisites.md": {
+      "created": "2026-12-02T11:33:32.530173661Z",
+      "tracked_since": "2026-12-02T11:33:32.530173661Z",
+      "discoveries": {
+        "count": 2,
+        "last": "2026-12-07T15:16:37.137282115Z",
+        "recent": [
+          {
+            "at": "2026-12-02T12:53:04.66609238Z"
+          },
+          {
+            "at": "2026-12-07T15:16:37.137282115Z"
+          }
+        ]
+      },
+      "retrievals": {
+        "count": 1,
+        "last": "2026-12-04T12:36:26.741282317Z",
+        "recent": [
+          {
+            "at": "2026-12-04T12:36:26.741282317Z"
+          }
+        ]
+      }
+    },
+    "learnings/duplicate-maintainer-rows-2026-12.md": {
+      "created": "2026-12-02T12:53:39.582709372Z",
+      "tracked_since": "2026-12-02T12:53:39.582709372Z",
+      "discoveries": {
+        "count": 2,
+        "last": "2026-12-07T18:26:10.686061366Z",
+        "recent": [
+          {
+            "at": "2026-12-04T21:11:25.722801102Z"
+          },
+          {
+            "at": "2026-12-07T18:26:10.686061366Z"
+          }
+        ]
+      },
+      "retrievals": {
+        "count": 1,
+        "last": "2026-12-04T12:36:26.74593873Z",
+        "recent": [
+          {
+            "at": "2026-12-04T12:36:26.74593873Z"
+          }
+        ]
+      }
+    }
+  }
+}

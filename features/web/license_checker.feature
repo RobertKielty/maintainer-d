@@ -17,7 +17,7 @@ Feature: License checker project section
     - A ServiceTeam record indicates the project has chosen that service in the past. 
     - The UI reports the ServiceTeam data on file.
     - FOSSA team membership is the source of truth for who is already onboarded.
-    - Maintainers with pending invites are excluded from the ACTIVE MAINTAINERS ELIGABLE FOR INVITATION list and shown in PENDING INVITATIONS.
+    - Maintainers with pending invites are excluded from the ACTIVE MAINTAINERS ELIGABLE FOR INVITATION list and shown in FOSSA INVITATIONS SENT AND PENDING.
 
   Rule: For projects that have chosen FOSSA
     - FOSSA invitations expire after 72 hours so we must record invitations sent in the database and for each invitation we record
@@ -87,8 +87,8 @@ Feature: License checker project section
     And invitations are recorded with statuses pending, accepted, expired, and error
     When I open the project page
     And I open the SERVICES / LICENSE CHECKER section
-    Then I see the PENDING INVITATIONS table
-    And I see the invite sent time and estimated expiry time for pending invitations
+    Then I see the FOSSA INVITATIONS SENT AND PENDING table
+    And I see the sent time and re-send time for pending invitations
     
   Scenario: Report missing maintainer email addresses
     Given the project has selected FOSSA
@@ -134,7 +134,7 @@ Feature: License checker project section
   Scenario: The CNCF FOSSA TEAM table shows each member's project teams
     Given the project's FOSSA team has members recorded
     When I open the SERVICES / LICENSE CHECKER section
-    Then the CNCF FOSSA TEAM table has a "PROJECT TEAM" column
+    Then the CNCF FOSSA TEAM table has a "CNCF PROJECT TEAM" column
 
   Scenario: The project team filter offers only managed teams with eligible maintainers
     Given the project's maintainers are on managed and unmanaged project teams
@@ -183,7 +183,7 @@ Feature: License checker project section
   Scenario: A maintainer only on unmanaged teams is not eligible for FOSSA invites
     Given the project's maintainers are on managed and unmanaged project teams
     When I open the SERVICES / LICENSE CHECKER section
-    Then the NOT ELIGIBLE FOR INVITES table lists "Quinn Former" on project team "emeritus" with reason "Not on a managed team"
+    Then the NOT ELIGIBLE FOR INVITES table lists "Quinn Former" on project team "emeritus (managed: false)" with reason "Not on a managed team"
     And the eligible maintainers shown do not include "Quinn Former"
 
   Scenario: Staff can select maintainers and send FOSSA invites
@@ -194,8 +194,8 @@ Feature: License checker project section
     Then the invite action shows Send CNCF FOSSA Invites to 1 Selected Maintainers
     When I send invites
     Then invitations are sent to the selected maintainers
-    And the PENDING INVITATIONS table is shown with headings
-      | Maintainer Email | FOSSA TEAM | PROJECT TEAM | Status | Invite sent on | Estimated time of expiry | Last Checked | Error |
+    And the FOSSA INVITATIONS SENT AND PENDING table is shown with headings
+      | MAINTAINER | CNCF PROJECT TEAM | SENT INVITE TO | SENT ON | STATUS | RE-SENT IF NOT ACCEPTED BY | LAST CHECKED | ERROR |
 
   # Runs after the scenario above, which invites the first eligible maintainer
   # (Alex Example): it does not depend on Alex being eligible or not.
@@ -210,8 +210,8 @@ Feature: License checker project section
     And I tick the eligible maintainer "Antonio Example"
     Then the invite action shows Send CNCF FOSSA Invites to 1 Selected Maintainers
     When I send invites
-    Then the PENDING INVITATIONS table lists an invitation for "Antonio Example"
-    And the PENDING INVITATIONS table does not list an invitation for "Diego Placeholder"
+    Then the FOSSA INVITATIONS SENT AND PENDING table lists an invitation for "Antonio Example"
+    And the FOSSA INVITATIONS SENT AND PENDING table does not list an invitation for "Diego Placeholder"
 
   Scenario: Pending invitations are reconciled by the poller
     Given invitations are recorded as pending
@@ -220,3 +220,84 @@ Feature: License checker project section
     And the audit log records a FOSSA add-user event
     And expired invitations are re-issued
     And pending invitations can be deleted to remove the invitation from FOSSA and maintainer-d
+
+  Scenario: Pending invitations show who was invited by their Maintainer Identity Card
+    Given an invitation is recorded as pending
+    When I open the project page
+    And I open the SERVICES / LICENSE CHECKER section
+    Then the FOSSA INVITATIONS SENT AND PENDING table shows "Jun Example" with the handle "@jun-example"
+    And the name "Jun Example" in the FOSSA INVITATIONS SENT AND PENDING table links to the maintainer's record
+    And the handle "@jun-example" in the FOSSA INVITATIONS SENT AND PENDING table links to "https://github.com/jun-example" in a new tab
+    And there is no separate GitHub icon for "Jun Example" in the FOSSA INVITATIONS SENT AND PENDING table
+
+  Scenario: Staff can copy the GitHub handles of everyone with a pending invitation
+    Given an invitation is recorded as pending
+    When I open the project page
+    And I open the SERVICES / LICENSE CHECKER section
+    And I click the copy button in the MAINTAINER column of the FOSSA INVITATIONS SENT AND PENDING table
+    Then the clipboard holds exactly the handles shown in the FOSSA INVITATIONS SENT AND PENDING table, space-separated
+    And the clipboard text includes "@jun-example"
+    And the copy button shows a copied confirmation
+
+  Scenario: Staff can copy the GitHub handles of managed-team maintainers with no email
+    Given a registered maintainer is missing an email address
+    When I open the project page
+    And I open the SERVICES / LICENSE CHECKER section
+    Then the NOT ELIGIBLE FOR INVITES table is shown with headings
+      | MAINTAINER | PROJECT TEAM | REASON FOR INELIGIBILITY |
+    And the NOT ELIGIBLE FOR INVITES table shows "Sam NoEmail" with the handle "@sam-noemail"
+    When I click the copy button in the MAINTAINER column of the NOT ELIGIBLE FOR INVITES table
+    Then the clipboard holds exactly "@sam-noemail"
+
+  Scenario: The no-email copy button is disabled when nobody qualifies
+    Given the project's maintainers are on managed and unmanaged project teams
+    When I open the SERVICES / LICENSE CHECKER section
+    Then the copy button in the MAINTAINER column of the NOT ELIGIBLE FOR INVITES table is disabled
+    And focusing it shows a hint that nobody is missing an email
+
+  Scenario: The CNCF FOSSA TEAM table has the consistent headings and no match column
+    Given the project's FOSSA team has members recorded
+    When I open the SERVICES / LICENSE CHECKER section
+    Then the CNCF FOSSA TEAM table is shown with headings
+      | MAINTAINER | CNCF PROJECT TEAM | FOSSA EMAIL | FOSSA ROLE |
+    And the CNCF FOSSA TEAM table has no "Maintainerd Match" column
+
+  Scenario: The eligible table has the consistent headings
+    Given the project's maintainers are on managed and unmanaged project teams
+    When I open the SERVICES / LICENSE CHECKER section
+    Then the eligible table is shown with headings
+      | MAINTAINER | CNCF PROJECT TEAM | CNCF REGISTERED EMAIL | INVITATION PENDING | SENT ON | LAST CHECKED | ERROR |
+
+  Scenario: Every maintainer table starts with the Maintainer Identity Card
+    Given the project's FOSSA team has members recorded
+    When I open the SERVICES / LICENSE CHECKER section
+    Then every row of the "CNCF FOSSA TEAM" table starts with a maintainer identity card
+
+  Scenario: The invitations table starts with the Maintainer Identity Card
+    Given an invitation is recorded as pending
+    When I open the SERVICES / LICENSE CHECKER section
+    Then every row of the "FOSSA INVITATIONS SENT AND PENDING" table starts with a maintainer identity card
+
+  Scenario: The eligible and not-eligible tables start with the Maintainer Identity Card
+    Given the project's maintainers are on managed and unmanaged project teams
+    When I open the SERVICES / LICENSE CHECKER section
+    Then every row of the eligible table, after the checkbox, starts with a maintainer identity card
+    And every row of the "NOT ELIGIBLE FOR INVITES" table starts with a maintainer identity card
+
+  Scenario: The not-eligible reason for a managed-team maintainer with no email names the last LFX sync
+    Given a registered maintainer is missing an email address
+    When I open the SERVICES / LICENSE CHECKER section
+    Then the NOT ELIGIBLE FOR INVITES table shows the reason for "Sam NoEmail" containing "No email found for this maintainer"
+    And that reason also says when the project's LFX sync last ran or that none has run
+
+  Scenario: Staff can re-check the project from a no-email reason when no recent sync exists
+    Given a registered maintainer is missing an email address
+    And I am signed in as staff
+    When I open the SERVICES / LICENSE CHECKER section
+    Then the NOT ELIGIBLE FOR INVITES reason for "Sam NoEmail" offers a re-check button
+
+  Scenario: Non-staff never see the re-check button
+    Given a registered maintainer is missing an email address
+    And I am signed in as a maintainer for project "any"
+    When I open the SERVICES / LICENSE CHECKER section
+    Then the NOT ELIGIBLE FOR INVITES reason for "Sam NoEmail" does not offer a re-check button
