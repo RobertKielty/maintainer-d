@@ -113,6 +113,10 @@ type server struct {
 	fetchIssueTitle             func(ctx context.Context, owner, repo string, number int) (string, error)
 	onboardingCache             *onboardingIssueCache
 	fetchIssues                 func(ctx context.Context) ([]onboardingIssueSummary, error)
+	enrichIssues                func(ctx context.Context, issues []onboardingIssueSummary) []onboardingIssueSummary
+	fetchIssueStatus            func(ctx context.Context, owner, repo string, number int) (onboardingIssueStatus, error)
+	isLegacyRollCall            func(ctx context.Context, projectName string) bool
+	holdouts                    holdoutCache
 	createDotProjectPullRequest func(ctx context.Context, input dotProjectPullRequestInput, githubToken string) (*dotProjectPullRequestResponse, error)
 	githubClient                func(ctx context.Context, token string) *github.Client
 	lfxRuns                     *lfxEnrichmentRunStore
@@ -160,6 +164,19 @@ type onboardingIssueSummary struct {
 	Title       string `json:"title"`
 	URL         string `json:"url"`
 	ProjectName string `json:"projectName,omitempty"`
+	// DotProjectChecklist is the state of the ".project repo" checklist item in
+	// the issue body: ticked, unticked or missing.
+	DotProjectChecklist string `json:"dotProjectChecklist,omitempty"`
+	// GitHubOrg, DotProjectRepoURL and MaintainersFileURL are what the .project
+	// lookup found; LookupNote says why a value is empty.
+	GitHubOrg          string `json:"githubOrg,omitempty"`
+	DotProjectRepoURL  string `json:"dotProjectRepoUrl,omitempty"`
+	MaintainersFileURL string `json:"maintainersFileUrl,omitempty"`
+	LookupNote         string `json:"lookupNote,omitempty"`
+
+	// applicationIssue is the cncf/sandbox application issue the onboarding
+	// issue was created from ("ref: #N" in its body).
+	applicationIssue int
 }
 
 type onboardingIssueCache struct {
@@ -295,20 +312,39 @@ func main() {
 	}
 	s.fetchIssueTitle = s.fetchIssueTitleFromGitHub
 	s.fetchIssues = s.fetchOnboardingIssuesFromGitHub
+	s.enrichIssues = s.enrichOnboardingIssuesFromGitHub
 	if testMode {
 		// Avoid external GitHub calls in test mode to keep BDD tests deterministic.
-		s.fetchIssueTitle = func(_ context.Context, _, _ string, _ int) (string, error) {
+		s.fetchIssueTitle = func(_ context.Context, _, _ string, number int) (string, error) {
+			for _, issue := range testOnboardingIssues() {
+				if issue.Number == number {
+					return issue.Title, nil
+				}
+			}
 			return "[PROJECT ONBOARDING] KubeElasti", nil
 		}
 		s.fetchIssues = func(_ context.Context) ([]onboardingIssueSummary, error) {
-			return []onboardingIssueSummary{
-				{
-					Number:      123,
-					Title:       "[PROJECT ONBOARDING] KubeElasti",
-					URL:         "https://github.com/cncf/sandbox/issues/123",
-					ProjectName: "KubeElasti",
-				},
-			}, nil
+			return testOnboardingIssues(), nil
+		}
+		s.enrichIssues = func(_ context.Context, issues []onboardingIssueSummary) []onboardingIssueSummary {
+			return issues
+		}
+		// Test mode: every seeded project keeps the legacy roll call except Project
+		// Ember, so both cases can be exercised without reading the foundation CSV.
+		s.isLegacyRollCall = func(_ context.Context, projectName string) bool {
+			return projectName != "Project Ember"
+		}
+		s.fetchIssueStatus = func(_ context.Context, owner, repo string, number int) (onboardingIssueStatus, error) {
+			status := onboardingIssueStatus{Number: number, Title: "[PROJECT ONBOARDING] KubeElasti", State: "open", Comments: 3}
+			for _, issue := range testOnboardingIssues() {
+				if issue.Number == number {
+					status.Title = issue.Title
+				}
+			}
+			status.LastCommentURL = fmt.Sprintf("https://github.com/%s/%s/issues/%d#issuecomment-3", owner, repo, number)
+			at := time.Now().Add(-26 * time.Hour)
+			status.LastCommentAt = &at
+			return status, nil
 		}
 	}
 
@@ -771,6 +807,7 @@ type projectDetailResponse struct {
 	RefOnlyGitHub                      []string                       `json:"refOnlyGitHub"`
 	RefLines                           map[string]string              `json:"refLines,omitempty"`
 	OnboardingIssue                    string                         `json:"onboardingIssue,omitempty"`
+	LegacyRollCall                     bool                           `json:"legacyRollCall"`
 	MailingList                        string                         `json:"mailingList,omitempty"`
 	Maintainers                        []projectMaintainerDetail      `json:"maintainers"`
 	Teams                              []projectTeamSummary           `json:"teams"`
@@ -1235,6 +1272,10 @@ func (s *server) handleRecentProjects(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) handleProject(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/onboarding-issue") {
+		s.handleProjectOnboardingIssue(w, r)
+		return
+	}
 	if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/dot-project/pull-request") {
 		s.handleDotProjectPullRequest(w, r)
 		return
@@ -1513,6 +1554,7 @@ func (s *server) handleProject(w http.ResponseWriter, r *http.Request) {
 	response := projectDetailResponse{
 		ID:                        project.ID,
 		Name:                      project.Name,
+		LegacyRollCall:            s.legacyRollCallApplies(r.Context(), project.Name),
 		Maturity:                  string(project.Maturity),
 		ParentProjectID:           project.ParentProjectID,
 		RefStatus:                 refStatus,
@@ -1792,6 +1834,58 @@ func (s *server) handleProjectCreate(w http.ResponseWriter, r *http.Request) {
 	}); err != nil {
 		s.logger.Printf("web-bff: create project encode error: %v", err)
 	}
+}
+
+// testOnboardingIssues are the synthetic onboarding issues served in test mode.
+// They cover each state the Add Project table can show, so the page can be
+// exercised locally without GitHub: 123 and 124 are ready to add; the rest are
+// missing the .project repo, its maintainers.yaml, the checklist item or the
+// application reference.
+func testOnboardingIssues() []onboardingIssueSummary {
+	issue := func(number int, name string) onboardingIssueSummary {
+		return onboardingIssueSummary{
+			Number:      number,
+			Title:       "[PROJECT ONBOARDING] " + name,
+			URL:         fmt.Sprintf("https://github.com/cncf/sandbox/issues/%d", number),
+			ProjectName: name,
+		}
+	}
+	ready := func(i onboardingIssueSummary, org string) onboardingIssueSummary {
+		i.DotProjectChecklist = onboarding.ChecklistTicked
+		i.GitHubOrg = org
+		i.DotProjectRepoURL = "https://github.com/" + org + "/.project"
+		i.MaintainersFileURL = "https://github.com/" + org + "/.project/blob/main/maintainers.yaml"
+		return i
+	}
+
+	kubeElasti := ready(issue(123, "KubeElasti"), "example-org")
+	skyloom := ready(issue(124, "Skyloom"), "skyloom-io")
+
+	tidewatch := issue(125, "Tidewatch")
+	tidewatch.DotProjectChecklist = onboarding.ChecklistUnticked
+	tidewatch.GitHubOrg = "tidewatch-dev"
+	tidewatch.DotProjectRepoURL = "https://github.com/tidewatch-dev/.project"
+	tidewatch.LookupNote = "The .project repo has no maintainers.yaml yet."
+
+	quillstream := issue(126, "Quillstream")
+	quillstream.DotProjectChecklist = onboarding.ChecklistUnticked
+	quillstream.GitHubOrg = "quillstream-io"
+	quillstream.LookupNote = "No .project repo at github.com/quillstream-io/.project yet."
+
+	marlinspike := issue(127, "Marlinspike")
+	marlinspike.DotProjectChecklist = onboarding.ChecklistMissing
+	marlinspike.LookupNote = "The onboarding issue has no \"ref: #N\" line pointing at the sandbox application."
+
+	driftwood := issue(128, "Driftwood")
+	driftwood.DotProjectChecklist = onboarding.ChecklistTicked
+	driftwood.GitHubOrg = "driftwood-labs"
+	driftwood.LookupNote = "No .project repo at github.com/driftwood-labs/.project yet."
+
+	// Project Atlas is seeded with this issue, so the table hides it; the status
+	// lookup serves its title for the project header.
+	atlas := issue(101, "Project Atlas")
+
+	return []onboardingIssueSummary{kubeElasti, skyloom, tidewatch, quillstream, marlinspike, driftwood, atlas}
 }
 
 func (s *server) invalidateOnboardingCache() {
@@ -4853,8 +4947,13 @@ func (s *server) handleResolveOnboarding(w http.ResponseWriter, r *http.Request)
 	}
 }
 
+// onboardingIssueSearchQuery is the GitHub issue search that builds the
+// onboarding list. The API reports it so the page can show how the list is made.
+const onboardingIssueSearchQuery = `repo:cncf/sandbox is:issue state:open label:"project onboarding"`
+
 type onboardingIssuesResponse struct {
-	Issues []onboardingIssueSummary `json:"issues"`
+	Issues      []onboardingIssueSummary `json:"issues"`
+	SearchQuery string                   `json:"searchQuery"`
 }
 
 type lfxEnrichmentClient interface {
@@ -5827,7 +5926,7 @@ func (s *server) handleOnboardingIssues(w http.ResponseWriter, r *http.Request) 
 	}
 	s.logger.Printf("web-bff: onboarding issues total=%d", len(issues))
 	w.Header().Set(headerContentType, contentTypeJSON)
-	if err := json.NewEncoder(w).Encode(onboardingIssuesResponse{Issues: issues}); err != nil {
+	if err := json.NewEncoder(w).Encode(onboardingIssuesResponse{Issues: issues, SearchQuery: onboardingIssueSearchQuery}); err != nil {
 		s.logger.Printf("web-bff: onboarding issues encode error: %v", err)
 	}
 }
@@ -6949,14 +7048,76 @@ func (s *server) fetchAndFilterOnboardingIssues(ctx context.Context) ([]onboardi
 		len(filtered),
 		len(raw)-len(filtered),
 	)
+	if s.enrichIssues != nil {
+		filtered = s.enrichIssues(ctx, filtered)
+	}
 	return raw, filtered, nil
+}
+
+// enrichOnboardingIssuesFromGitHub finds each issue's .project repo and
+// maintainers file: the application issue named by "ref: #N" gives the project's
+// GitHub org, and the org's .project repo is then checked. Lookups run a few at
+// a time; a failure for one issue is recorded on that issue and never fails the list.
+func (s *server) enrichOnboardingIssuesFromGitHub(ctx context.Context, issues []onboardingIssueSummary) []onboardingIssueSummary {
+	out := make([]onboardingIssueSummary, len(issues))
+	copy(out, issues)
+	client := s.githubClientForToken(ctx, s.githubToken)
+	repoClient := &dotproject.GitHubRepositoryClient{Client: client}
+	sem := make(chan struct{}, 4)
+	var wg sync.WaitGroup
+	for i := range out {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(issue *onboardingIssueSummary) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			s.locateDotProjectForIssue(ctx, client, repoClient, issue)
+		}(&out[i])
+	}
+	wg.Wait()
+	return out
+}
+
+func (s *server) locateDotProjectForIssue(ctx context.Context, client *github.Client, repoClient dotproject.RepositoryClient, issue *onboardingIssueSummary) {
+	if issue.applicationIssue == 0 {
+		issue.LookupNote = "The onboarding issue has no \"ref: #N\" line pointing at the sandbox application."
+		return
+	}
+	application, _, err := client.Issues.Get(ctx, "cncf", "sandbox", issue.applicationIssue)
+	if err != nil {
+		s.logger.Printf("web-bff: onboarding lookup issue=%d application=%d err=%v", issue.Number, issue.applicationIssue, err)
+		issue.LookupNote = fmt.Sprintf("Could not read application issue #%d.", issue.applicationIssue)
+		return
+	}
+	org := onboarding.ApplicationGitHubOrg(application.GetBody())
+	if org == "" {
+		issue.LookupNote = fmt.Sprintf("No GitHub org found in application issue #%d.", issue.applicationIssue)
+		return
+	}
+	issue.GitHubOrg = org
+	location, err := dotproject.Locate(ctx, repoClient, org)
+	if err != nil {
+		s.logger.Printf("web-bff: onboarding lookup issue=%d org=%s err=%v", issue.Number, org, err)
+		issue.LookupNote = fmt.Sprintf("Could not check %s/.project on GitHub.", org)
+		return
+	}
+	if !location.RepoExists {
+		issue.LookupNote = fmt.Sprintf("No .project repo at github.com/%s/.project yet.", org)
+		return
+	}
+	issue.DotProjectRepoURL = location.RepoURL
+	if location.MaintainersURL == "" {
+		issue.LookupNote = "The .project repo has no maintainers.yaml yet."
+		return
+	}
+	issue.MaintainersFileURL = location.MaintainersURL
 }
 
 func (s *server) fetchOnboardingIssuesFromGitHub(ctx context.Context) ([]onboardingIssueSummary, error) {
 	client := github.NewClient(oauth2.NewClient(ctx, oauth2.StaticTokenSource(&oauth2.Token{
 		AccessToken: s.githubToken,
 	})))
-	query := `repo:cncf/sandbox is:issue state:open label:"project onboarding"`
+	query := onboardingIssueSearchQuery
 	options := &github.SearchOptions{ListOptions: github.ListOptions{PerPage: 100}}
 	issues := make([]onboardingIssueSummary, 0, 128)
 	for {
@@ -6970,12 +7131,17 @@ func (s *server) fetchOnboardingIssuesFromGitHub(ctx context.Context) ([]onboard
 			if err != nil {
 				projectName = ""
 			}
-			issues = append(issues, onboardingIssueSummary{
-				Number:      issue.GetNumber(),
-				Title:       title,
-				URL:         issue.GetHTMLURL(),
-				ProjectName: projectName,
-			})
+			summary := onboardingIssueSummary{
+				Number:              issue.GetNumber(),
+				Title:               title,
+				URL:                 issue.GetHTMLURL(),
+				ProjectName:         projectName,
+				DotProjectChecklist: onboarding.DotProjectChecklistState(issue.GetBody()),
+			}
+			if ref, ok := onboarding.ReferencedIssueNumber(issue.GetBody()); ok {
+				summary.applicationIssue = ref
+			}
+			issues = append(issues, summary)
 		}
 		if resp == nil || resp.NextPage == 0 {
 			break

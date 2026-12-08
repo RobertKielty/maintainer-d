@@ -99,6 +99,9 @@ type ProjectDetail = {
   refOnlyGitHub: string[];
   refLines?: Record<string, string>;
   onboardingIssue?: string;
+  // False for projects that are not on the foundation's list of .project
+  // holdouts; only holdouts have a legacy roll call. Treated as true when absent.
+  legacyRollCall?: boolean;
   mailingList?: string;
   maintainers: MaintainerSummary[];
   teams?: ProjectTeamSummary[];
@@ -225,6 +228,7 @@ const projectDataHasChanged = (current: ProjectDetail | null, next: ProjectDetai
     current.legacyMaintainerRefBody !== next.legacyMaintainerRefBody ||
     current.refOnlyGitHub.length !== next.refOnlyGitHub.length ||
     current.onboardingIssue !== next.onboardingIssue ||
+    current.legacyRollCall !== next.legacyRollCall ||
     current.mailingList !== next.mailingList ||
     current.fossaTeamId !== next.fossaTeamId ||
     current.fossaTeamName !== next.fossaTeamName ||
@@ -336,10 +340,19 @@ export default function ProjectRouteClient({ children }: ProjectRouteClientProps
     return `${bffBaseUrl}/api`;
   }, [bffBaseUrl]);
   const authBaseUrl = useMemo(() => getAuthBaseUrl(bffBaseUrl), [bffBaseUrl]);
+  const hasLegacyRollCall = project?.legacyRollCall !== false;
   const section = useMemo<ProjectSectionId>(() => {
     const matchedRoute = projectSectionRoutes.find((item) => item.segment === segment);
-    return matchedRoute?.id ?? "legacy";
-  }, [segment]);
+    const matched = matchedRoute?.id ?? "legacy";
+    return matched === "legacy" && !hasLegacyRollCall ? "dot-project" : matched;
+  }, [segment, hasLegacyRollCall]);
+
+  // A project without a legacy roll call lands on its .project section instead.
+  useEffect(() => {
+    if (projectId && !hasLegacyRollCall && (segment === "github" || segment === null)) {
+      router.replace(`/projects/${projectId}/dot-project`);
+    }
+  }, [projectId, hasLegacyRollCall, segment, router]);
   const currentProjectPath = useMemo(() => {
     if (!projectId) {
       return "/projects";
@@ -484,7 +497,9 @@ export default function ProjectRouteClient({ children }: ProjectRouteClientProps
     statusTone?: "success" | "danger";
     statusSymbol?: string;
   }> = projectId
-    ? projectSectionRoutes.map((item) => {
+    ? projectSectionRoutes
+        .filter((item) => item.id !== "legacy" || hasLegacyRollCall)
+        .map((item) => {
         const adoptionStatus = project?.dotProjectAdoptionStatus || "";
         const dotProjectMissing = adoptionStatus === "not_found";
         const dotProjectPresent = !dotProjectMissing && Boolean(project?.dotProjectRepoRef);

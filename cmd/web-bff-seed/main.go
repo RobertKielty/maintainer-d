@@ -179,6 +179,8 @@ func main() {
 			DotProjectMaintainerCount: uintPtr(7),
 			DotProjectLastSyncedAt:    atlasSyncedAt,
 			DotProjectAdoptionStatus:  "adopted",
+			// The test-mode web-bff serves status for this issue without GitHub.
+			OnboardingIssue: strPtr("https://github.com/cncf/sandbox/issues/101"),
 		},
 		{Name: "Project Beacon", Maturity: model.Incubating, DotProjectAdoptionStatus: "not_found"},
 		{Name: "Project Comet", Maturity: model.Sandbox},

@@ -15,6 +15,7 @@ import ProjectAddMaintainerModal from "./ProjectAddMaintainerModal";
 import DotProjectMaintainerFileViewer from "./DotProjectMaintainerFileViewer";
 import MaintainerIdentityCard from "./MaintainerIdentityCard";
 import CopyHandlesButton from "./CopyHandlesButton";
+import ProjectOnboardingIssue from "./ProjectOnboardingIssue";
 import { handlesToClipboardText } from "../utils/githubHandles";
 import { managedTeamNames, teamListLabel, teamStandings } from "../utils/teamStandings";
 import { canOfferRecheck, ineligibilityReason, resendTime } from "../utils/ineligibility";
@@ -306,6 +307,7 @@ const buildStatusBadgeClassName = (stylesMap: Record<string, string>, found: boo
 
 export default function ProjectReconciliationCard({
   projectId,
+  onboardingIssue,
   name,
   maturity,
   maintainerRef,
@@ -2064,6 +2066,14 @@ export default function ProjectReconciliationCard({
           </div>
 
         </div>
+
+        {onboardingIssue && onboardingIssue.trim() !== "" ? (
+          <ProjectOnboardingIssue
+            apiBaseUrl={apiBaseUrl}
+            projectId={projectId}
+            issueUrl={onboardingIssue.trim()}
+          />
+        ) : null}
 
         <div className={styles.bottomRow}>
           {!hideSectionMenu ? (

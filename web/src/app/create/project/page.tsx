@@ -3,7 +3,7 @@
 import { useMemo } from "react";
 import { useRouter } from "next/navigation";
 import AppShell from "@/components/AppShell";
-import ProjectCreateForm from "@/components/ProjectCreateForm";
+import OnboardingIssuesTable from "@/components/OnboardingIssuesTable";
 import styles from "./page.module.css";
 
 export default function CreateProjectPage() {
@@ -27,16 +27,14 @@ export default function CreateProjectPage() {
       <main className={styles.main}>
         <header className={styles.header}>
           <div>
-            <h1>Create New Project</h1>
             <p>
-              Use the onboarding issue to seed project metadata, then add the project
-              files.
+              Open onboarding issues for projects not yet in maintainer-d. A project
+              can be added once its .project repo has a maintainers.yaml.
             </p>
           </div>
         </header>
-        <ProjectCreateForm
+        <OnboardingIssuesTable
           apiBaseUrl={apiBaseUrl}
-          onCancel={() => router.push("/")}
           onCreated={(projectId) => router.push(`/projects/${projectId}`)}
         />
       </main>

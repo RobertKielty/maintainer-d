@@ -307,6 +307,9 @@ func TestMaintainerCanAccessAllProjectsAndMaintainers(t *testing.T) {
 		sessions:   newSessionStore(log.New(io.Discard, "", 0)),
 		cookieName: defaultSessionCookieName,
 		logger:     log.New(io.Discard, "", 0),
+		// These tests are not about the legacy roll call, so its GitHub lookup is
+		// stubbed and the fake GitHub below only sees the project's own calls.
+		isLegacyRollCall: func(context.Context, string) bool { return true },
 		githubClient: func(context.Context, string) *github.Client {
 			return githubTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				assert.Equal(t, "/repos/project-cache/.project/pulls", r.URL.Path)
@@ -391,6 +394,9 @@ func TestProjectDetailIncludesDotProjectMaintainerCache(t *testing.T) {
 		sessions:   newSessionStore(log.New(io.Discard, "", 0)),
 		cookieName: defaultSessionCookieName,
 		logger:     log.New(io.Discard, "", 0),
+		// These tests are not about the legacy roll call, so its GitHub lookup is
+		// stubbed and the fake GitHub below only sees the project's own calls.
+		isLegacyRollCall: func(context.Context, string) bool { return true },
 		githubClient: func(context.Context, string) *github.Client {
 			return githubTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				assert.Equal(t, "/repos/project-cache/.project/pulls", r.URL.Path)
