@@ -163,11 +163,11 @@ const visibleInTheme = async (world, theme) => {
   await expect(world.page.getByTestId("imported-repos")).toBeVisible();
 };
 
-Then("the scanning progress panel is visible in the light theme", async function () {
+Then("the scanner onboarding progress panel is visible in the light theme", async function () {
   await visibleInTheme(this, "light");
 });
 
-Then("the scanning progress panel is visible in the dark theme", async function () {
+Then("the scanner onboarding progress panel is visible in the dark theme", async function () {
   await visibleInTheme(this, "dark");
 });
 

@@ -61,6 +61,7 @@ func migrate(_ context.Context, store *db.SQLStore) error {
 		&model.RemoteUser{},
 		&model.RemoteTeamUser{},
 		&model.ServiceInvitation{},
+		&model.ScannerReading{},
 		&model.MaintainerRefCache{},
 		&model.DotProjectSyncState{},
 	); err != nil {

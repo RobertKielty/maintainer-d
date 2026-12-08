@@ -41,6 +41,6 @@ Feature: FOSSA scanning progress for a project
 
   Scenario: The report is visible in both themes without horizontal scroll
     When I open the FOSSA section of project "Project Fossa Partial"
-    Then the scanning progress panel is visible in the light theme
-    And the scanning progress panel is visible in the dark theme
+    Then the scanner onboarding progress panel is visible in the light theme
+    And the scanner onboarding progress panel is visible in the dark theme
     And the FOSSA section has no horizontal scroll

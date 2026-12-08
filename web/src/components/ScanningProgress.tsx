@@ -118,9 +118,9 @@ export default function ScanningProgress({
   const comparison = report?.comparison;
 
   return (
-    <section className={styles.panel} data-testid="fossa-scanning-report" aria-label="FOSSA scanning progress">
+    <section className={styles.panel} data-testid="fossa-scanning-report" aria-label="FOSSA scanner onboarding progress">
       <div className={styles.header}>
-        <h4 className={styles.title}>SCANNING PROGRESS</h4>
+        <h4 className={styles.title}>SCANNER ONBOARDING PROGRESS</h4>
         <span className={styles.service}>FOSSA</span>
       </div>
 

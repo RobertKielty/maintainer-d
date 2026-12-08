@@ -122,6 +122,7 @@ type server struct {
 	fetchTeamProjects           func(ctx context.Context, teamID uint) (fossa.ImportedProjects, error)
 	listOrgRepos                func(ctx context.Context, org string) ([]orgRepo, error)
 	orgRepoCache                orgRepoCache
+	scannerRefresh              scannerRefreshState
 	projectList                 projectListCache
 	createDotProjectPullRequest func(ctx context.Context, input dotProjectPullRequestInput, githubToken string) (*dotProjectPullRequestResponse, error)
 	githubClient                func(ctx context.Context, token string) *github.Client
@@ -377,6 +378,8 @@ func main() {
 	mux.Handle("/api/companies/", s.withCORS(s.requireSession(http.HandlerFunc(s.handleCompany))))
 	mux.Handle("/api/onboarding/resolve", s.withCORS(s.requireSession(http.HandlerFunc(s.handleResolveOnboarding))))
 	mux.Handle("/api/onboarding/issues", s.withCORS(s.requireSession(http.HandlerFunc(s.handleOnboardingIssues))))
+	mux.Handle("/api/scanning/onboarding-stats", s.withCORS(s.requireSession(http.HandlerFunc(s.handleScannerStats))))
+	mux.Handle("/api/scanning/onboarding-stats/refresh", s.withCORS(s.requireSession(http.HandlerFunc(s.handleScannerStats))))
 	mux.Handle("/api/services/fossa/invite", s.withCORS(s.requireSession(http.HandlerFunc(s.handleFossaInvite))))
 	mux.Handle("/api/services/fossa/choose", s.withCORS(s.requireSession(http.HandlerFunc(s.handleFossaChoose))))
 	mux.Handle("/api/services/fossa/invites", s.withCORS(s.requireSession(http.HandlerFunc(s.handleFossaInvites))))
@@ -1905,7 +1908,17 @@ func testOnboardingIssues() []onboardingIssueSummary {
 	// lookup serves its title for the project header.
 	atlas := issue(101, "Project Atlas")
 
-	return []onboardingIssueSummary{kubeElasti, skyloom, tidewatch, quillstream, marlinspike, driftwood, atlas}
+	// The seeded FOSSA projects have these issues recorded, so the Add Project
+	// table hides them; the scanner stats page lists them.
+	fossaFull := issue(201, "Project Fossa Full")
+	fossaPartial := issue(202, "Project Fossa Partial")
+	fossaInvites := issue(203, "Project Fossa Invites")
+	fossaMissing := issue(204, "Project Fossa Missing Email")
+
+	return []onboardingIssueSummary{
+		kubeElasti, skyloom, tidewatch, quillstream, marlinspike, driftwood, atlas,
+		fossaFull, fossaPartial, fossaInvites, fossaMissing,
+	}
 }
 
 func (s *server) invalidateOnboardingCache() {

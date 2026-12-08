@@ -61,6 +61,7 @@ func main() {
 		&model.RemoteUser{},
 		&model.RemoteTeamUser{},
 		&model.ServiceInvitation{},
+		&model.ScannerReading{},
 	); err != nil {
 		log.Fatalf("seed: auto-migrate failed: %v", err)
 	}
@@ -184,13 +185,14 @@ func main() {
 		},
 		{Name: "Project Beacon", Maturity: model.Incubating, DotProjectAdoptionStatus: "not_found"},
 		{Name: "Project Comet", Maturity: model.Sandbox},
-		{Name: "Project Fossa Full", Maturity: model.Sandbox},
+		{Name: "Project Fossa Full", Maturity: model.Sandbox, OnboardingIssue: strPtr("https://github.com/cncf/sandbox/issues/201")},
 		// Project Fossa Partial is adopted so the FOSSA section has project
 		// teams to show and filter by; the other FOSSA projects stay on
 		// legacy teams so both paths are covered.
 		{
 			Name:                     "Project Fossa Partial",
 			Maturity:                 model.Sandbox,
+			OnboardingIssue:          strPtr("https://github.com/cncf/sandbox/issues/202"),
 			GitHubOrg:                "project-fossa-partial",
 			DotProjectRepoRef:        "https://github.com/project-fossa-partial/.project",
 			DotProjectMaintainerRef:  "https://github.com/project-fossa-partial/.project/blob/main/MAINTAINERS.yaml",
@@ -198,8 +200,8 @@ func main() {
 			DotProjectLastSyncedAt:   atlasSyncedAt,
 			DotProjectAdoptionStatus: "adopted",
 		},
-		{Name: "Project Fossa Invites", Maturity: model.Sandbox},
-		{Name: "Project Fossa Missing Email", Maturity: model.Sandbox},
+		{Name: "Project Fossa Invites", Maturity: model.Sandbox, OnboardingIssue: strPtr("https://github.com/cncf/sandbox/issues/203")},
+		{Name: "Project Fossa Missing Email", Maturity: model.Sandbox, OnboardingIssue: strPtr("https://github.com/cncf/sandbox/issues/204")},
 		{Name: "Project Snyk", Maturity: model.Sandbox},
 		{Name: "Project No License", Maturity: model.Sandbox},
 		// Project Ember has a cached .project maintainers file but no
@@ -443,6 +445,24 @@ func main() {
 			FirstOrCreate(&invites[i]).Error; err != nil {
 			log.Fatalf("seed: service invite insert failed: %v", err)
 		}
+	}
+
+	// Project Fossa Invites has an old good reading of FOSSA (3 hours ago). The
+	// test-mode FOSSA stub fails for its team, so the scanner stats page shows
+	// this reading, marked out of date, with the latest read failed.
+	staleReadAt := now.Add(-3 * time.Hour)
+	oneScanned, twoNotAdded := 1, 2
+	reading := model.ScannerReading{
+		ProjectID:     projectMap[teamNameInvites].ID,
+		ServiceID:     fossa.ID,
+		RemoteTeamID:  teams[2].RemoteTeamID,
+		ReadAt:        &staleReadAt,
+		ScannedRepos:  oneScanned,
+		NotAddedRepos: &twoNotAdded,
+	}
+	if err := dbConn.Where("project_id = ? AND service_id = ?", reading.ProjectID, reading.ServiceID).
+		FirstOrCreate(&reading).Error; err != nil {
+		log.Fatalf("seed: scanner reading insert failed: %v", err)
 	}
 
 	if driver == "postgres" {

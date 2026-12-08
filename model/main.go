@@ -348,6 +348,30 @@ type ServiceInvitation struct {
 	LastError            *string    `gorm:"type:text"`
 }
 
+// ScannerReading is the last reading of a project's repositories from a license
+// scanning service (FOSSA today). One row is kept for each project and service.
+// ReadAt, ScannedRepos and NotAddedRepos hold the last good reading and are never
+// overwritten by a failed read; a failed read only sets AttemptedAt and LastError,
+// so the figures stay available, with their age, when the service is down.
+type ScannerReading struct {
+	gorm.Model
+	ProjectID    uint `gorm:"not null;uniqueIndex:idx_scanner_reading_project_service"`
+	ServiceID    uint `gorm:"not null;uniqueIndex:idx_scanner_reading_project_service"`
+	RemoteTeamID uint // the team on the service that was read (e.g., FOSSA team ID)
+	// ReadAt is when the last good reading was taken; nil until one succeeds.
+	ReadAt *time.Time `gorm:"index"`
+	// ScannedRepos is how many of the project's repositories are added to the
+	// service. NotAddedRepos is how many are not; nil when the comparison with
+	// GitHub could not be made, in which case ComparisonReason says why.
+	ScannedRepos     int
+	NotAddedRepos    *int
+	ComparisonReason string `gorm:"size:200"`
+	// AttemptedAt is the latest attempt to read, good or not. LastError is the
+	// plain-language cause of the latest attempt's failure, empty when it worked.
+	AttemptedAt *time.Time
+	LastError   string `gorm:"size:200"`
+}
+
 // A FoundationOfficer is a person who has elevated access to
 // Services to carry out Maintainer Operations on behalf of the
 // Foundation that governs projects.

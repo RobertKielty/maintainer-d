@@ -94,6 +94,7 @@ func setupPostgresTestDB(t *testing.T) *gorm.DB {
 		&model.RemoteUser{},
 		&model.RemoteTeamUser{},
 		&model.ServiceInvitation{},
+		&model.ScannerReading{},
 		&model.DotProjectSyncState{},
 	)
 	require.NoError(t, err)
