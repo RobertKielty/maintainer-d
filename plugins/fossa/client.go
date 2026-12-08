@@ -693,47 +693,89 @@ func (c *Client) CreateTeam(name string) (*Team, error) {
 	return &team, nil
 }
 
-// FetchImportedRepos is a function that returns an ImportedProjects struct for the FOSSA Team associated with teamID.
-// returns the number of repos imported and the only first page of imported project records.
+// FetchImportedRepos returns the repositories imported into the FOSSA team
+// teamID and their count. The list is complete, not just the first page, and an
+// error from FOSSA is returned as an error, never as an empty list.
 func (c *Client) FetchImportedRepos(teamID uint) (int, ImportedProjects, error) {
 	team, err := c.GetTeam(teamID)
-	repoCount := 0
 	if err != nil {
 		return 0, ImportedProjects{}, fmt.Errorf("call to c.GetTeam(%d) returned %w", teamID, err)
 	}
 	if team == nil {
 		return 0, ImportedProjects{}, fmt.Errorf("team not found %d", teamID)
 	}
-	req, err := http.NewRequest("GET", c.APIBase+"/teams/"+strconv.FormatUint(uint64(teamID), 10)+"/projects", nil)
-
+	repos, err := c.ListTeamProjects(teamID)
 	if err != nil {
-		return 0, ImportedProjects{}, fmt.Errorf("failed to create request: %w", err)
+		return 0, ImportedProjects{}, err
 	}
-	req.Header.Set("Authorization", "Bearer "+c.APIKey)
-	req.Header.Set("Accept", "application/json")
-	req.Header.Set("Content-Type", "application/json")
+	return repos.TotalCount, repos, nil
+}
 
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return repoCount, ImportedProjects{}, fmt.Errorf("FetchImportedRepos failed %w", err)
-	}
-	defer func(Body io.ReadCloser) {
-		err := Body.Close()
+const (
+	// teamProjectsPageSize is the largest page FOSSA serves for a team's projects.
+	teamProjectsPageSize = 50
+	// maxTeamProjectsPages stops a misbehaving response from looping forever; it
+	// allows 10,000 repositories.
+	maxTeamProjectsPages = 200
+)
+
+// teamProjectsClient has a timeout, unlike http.DefaultClient, so a slow FOSSA
+// cannot hold a page load open.
+var teamProjectsClient = &http.Client{Timeout: 30 * time.Second}
+
+// ListTeamProjects returns every project (a repository, in CNCF terms) in the
+// FOSSA team teamID, reading all pages. FOSSA's error responses are returned as
+// errors. The returned TotalCount is the number of entries returned, so the count
+// and the list always agree.
+func (c *Client) ListTeamProjects(teamID uint) (ImportedProjects, error) {
+	var all ImportedProjects
+	reported := -1
+	for page := 1; page <= maxTeamProjectsPages; page++ {
+		endpoint := fmt.Sprintf("%s/teams/%d/projects?page=%d&pageSize=%d", c.APIBase, teamID, page, teamProjectsPageSize)
+		req, err := http.NewRequest(http.MethodGet, endpoint, nil)
 		if err != nil {
-			return
+			return ImportedProjects{}, fmt.Errorf("failed to create request: %w", err)
 		}
-	}(resp.Body)
+		req.Header.Set("Authorization", "Bearer "+c.APIKey)
+		req.Header.Set("Accept", "application/json")
+		resp, err := teamProjectsClient.Do(req)
+		if err != nil {
+			return ImportedProjects{}, fmt.Errorf("list team projects: %w", err)
+		}
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+		_ = resp.Body.Close()
+		if readErr != nil {
+			return ImportedProjects{}, fmt.Errorf("failed to read response body: %w", readErr)
+		}
+		if resp.StatusCode < 200 || resp.StatusCode > 299 {
+			return ImportedProjects{}, fmt.Errorf("FOSSA returned HTTP %d listing team %d projects%s", resp.StatusCode, teamID, errorDetail(body))
+		}
+		var pageResult ImportedProjects
+		if err := json.Unmarshal(body, &pageResult); err != nil {
+			return ImportedProjects{}, fmt.Errorf("failed to decode response: %w", err)
+		}
+		reported = pageResult.TotalCount
+		all.Results = append(all.Results, pageResult.Results...)
+		if len(pageResult.Results) == 0 || len(all.Results) >= reported {
+			break
+		}
+	}
+	if reported >= 0 && len(all.Results) < reported {
+		return ImportedProjects{}, fmt.Errorf("FOSSA reported %d projects for team %d but only %d could be read", reported, teamID, len(all.Results))
+	}
+	all.Page = 1
+	all.PageSize = len(all.Results)
+	all.TotalCount = len(all.Results)
+	return all, nil
+}
 
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return repoCount, ImportedProjects{}, fmt.Errorf("failed to read response body: %w", err)
+// errorDetail returns ": <message>" from a FOSSA error body, or "".
+func errorDetail(body []byte) string {
+	var apiErr Error
+	if err := json.Unmarshal(body, &apiErr); err == nil && strings.TrimSpace(apiErr.Message) != "" {
+		return ": " + strings.TrimSpace(apiErr.Message)
 	}
-	var repos ImportedProjects
-	if err := json.Unmarshal(body, &repos); err != nil {
-		return repoCount, ImportedProjects{}, fmt.Errorf("failed to decode response: %w", err)
-	}
-	repoCount = repos.TotalCount
-	return repoCount, repos, nil
+	return ""
 }
 
 type TeamMember struct {

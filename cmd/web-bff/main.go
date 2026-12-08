@@ -119,6 +119,9 @@ type server struct {
 	isLegacyRollCall            func(ctx context.Context, projectName string) bool
 	holdouts                    holdoutCache
 	fetchProjectList            func(ctx context.Context) ([]projectlist.Entry, error)
+	fetchTeamProjects           func(ctx context.Context, teamID uint) (fossa.ImportedProjects, error)
+	listOrgRepos                func(ctx context.Context, org string) ([]orgRepo, error)
+	orgRepoCache                orgRepoCache
 	projectList                 projectListCache
 	createDotProjectPullRequest func(ctx context.Context, input dotProjectPullRequestInput, githubToken string) (*dotProjectPullRequestResponse, error)
 	githubClient                func(ctx context.Context, token string) *github.Client
@@ -334,6 +337,11 @@ func main() {
 		// Ember, so both cases can be exercised without reading the foundation CSV.
 		s.isLegacyRollCall = func(_ context.Context, projectName string) bool {
 			return projectName != "Project Ember"
+		}
+		// GitHub is never live in test mode; FOSSA is only live when Microcks stands in for it.
+		s.listOrgRepos = testOrgRepos
+		if !allowLiveFossa {
+			s.fetchTeamProjects = testTeamProjects
 		}
 		s.fetchIssueStatus = func(_ context.Context, owner, repo string, number int) (onboardingIssueStatus, error) {
 			status := onboardingIssueStatus{Number: number, Title: "[PROJECT ONBOARDING] KubeElasti", State: "open", Comments: 3}
@@ -1273,6 +1281,10 @@ func (s *server) handleRecentProjects(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) handleProject(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, scanningReportPathEnd) {
+		s.handleProjectScanningFossa(w, r)
+		return
+	}
 	if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/onboarding-issue") {
 		s.handleProjectOnboardingIssue(w, r)
 		return

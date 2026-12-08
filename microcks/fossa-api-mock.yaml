@@ -132,6 +132,78 @@ paths:
                     pageSize: 0
                     page: 0
                     totalCount: 0
+  /teams/{id}/projects:
+    get:
+      operationId: listTeamProjects
+      summary: Get a paginated list of projects (repositories) for a team
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+          examples:
+            fossa_full:
+              value: 101
+            fossa_partial:
+              value: 102
+            fossa_invites:
+              value: 103
+            fossa_missing:
+              value: 104
+            no_license:
+              value: 105
+      # page and pageSize are not declared: the mock returns the whole (short) list
+      # for the team named in the path, whatever page is asked for.
+      responses:
+        "200":
+          description: Projects imported into the team
+          content:
+            application/json:
+              examples:
+                fossa_full:
+                  value:
+                    results:
+                      - title: project-fossa-full/core
+                        locator: git+github.com/project-fossa-full/core
+                    pageSize: 50
+                    page: 1
+                    totalCount: 1
+                fossa_partial:
+                  value:
+                    results:
+                      - title: project-fossa-partial/api
+                        locator: git+github.com/project-fossa-partial/api$main
+                      - title: project-fossa-partial/web
+                        locator: git+github.com/project-fossa-partial/web
+                      - title: internal-tool
+                        locator: custom+162/internal-tool
+                    pageSize: 50
+                    page: 1
+                    totalCount: 3
+                fossa_missing:
+                  value:
+                    results: []
+                    pageSize: 50
+                    page: 1
+                    totalCount: 0
+                no_license:
+                  value:
+                    results: []
+                    pageSize: 50
+                    page: 1
+                    totalCount: 0
+        "503":
+          description: FOSSA is unavailable
+          content:
+            application/json:
+              examples:
+                fossa_invites:
+                  value:
+                    code: 5030
+                    name: ServiceUnavailable
+                    message: FOSSA is temporarily unavailable
+                    httpStatusCode: 503
   /users:
     get:
       operationId: listUsers

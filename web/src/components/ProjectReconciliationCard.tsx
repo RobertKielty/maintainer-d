@@ -16,6 +16,7 @@ import DotProjectMaintainerFileViewer from "./DotProjectMaintainerFileViewer";
 import MaintainerIdentityCard from "./MaintainerIdentityCard";
 import CopyHandlesButton from "./CopyHandlesButton";
 import ProjectOnboardingIssue from "./ProjectOnboardingIssue";
+import ScanningProgress from "./ScanningProgress";
 import { handlesToClipboardText } from "../utils/githubHandles";
 import { managedTeamNames, teamListLabel, teamStandings } from "../utils/teamStandings";
 import { canOfferRecheck, ineligibilityReason, resendTime } from "../utils/ineligibility";
@@ -649,6 +650,19 @@ export default function ProjectReconciliationCard({
   const onboardedMaintainerIds = useMemo(() => {
     return new Set(fossaTeamMembers.filter((member) => member.id && member.id > 0).map((member) => member.id));
   }, [fossaTeamMembers]);
+  // The maintainers whose FOSSA team should hold them are the project's active
+  // maintainers; they are onboarded once they are on the team.
+  const scanningMaintainersExpected = useMemo(
+    () => maintainers.filter((maintainer) => maintainer.standing === "active").length,
+    [maintainers]
+  );
+  const scanningMaintainersOnboarded = useMemo(
+    () =>
+      maintainers.filter(
+        (maintainer) => maintainer.standing === "active" && onboardedMaintainerIds.has(maintainer.id)
+      ).length,
+    [maintainers, onboardedMaintainerIds]
+  );
   const onboardedMaintainerEmails = useMemo(() => {
     return new Set(
       fossaTeamMembers
@@ -1487,6 +1501,12 @@ export default function ProjectReconciliationCard({
           <div className={styles.section}>
             {fossaTeamId ? (
               <>
+                <ScanningProgress
+                  apiBaseUrl={apiBaseUrl}
+                  projectId={projectId}
+                  maintainersExpected={scanningMaintainersExpected}
+                  maintainersOnboarded={scanningMaintainersOnboarded}
+                />
                 <div className={styles.tableSection}>
                   <div className={styles.tableHeader}>
                     <h4 className={styles.tableTitle}>CNCF FOSSA TEAM</h4>

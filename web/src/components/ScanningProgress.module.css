@@ -1,0 +1,134 @@
+.panel {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin-bottom: 20px;
+  padding: 16px 18px;
+  border: 1px solid var(--md-border, rgba(15, 23, 42, 0.18));
+  border-radius: 14px;
+  background: var(--md-surface, rgba(15, 23, 42, 0.04));
+  color: var(--md-card-text, #0f172a);
+  min-width: 0;
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.6px;
+  color: var(--md-card-text-strong, #0b1220);
+}
+
+.service {
+  padding: 1px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--md-border-strong, rgba(15, 23, 42, 0.32));
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--md-card-muted, rgba(15, 23, 42, 0.6));
+}
+
+.progress {
+  display: grid;
+  grid-template-columns: minmax(160px, 220px) minmax(110px, auto) 1fr;
+  align-items: center;
+  gap: 6px 14px;
+  font-size: 14px;
+}
+
+.progressLabel {
+  font-weight: 600;
+}
+
+.figure {
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+}
+
+.pct {
+  font-weight: 500;
+  color: var(--md-card-muted, rgba(15, 23, 42, 0.6));
+}
+
+.track {
+  height: 8px;
+  min-width: 80px;
+  border-radius: 999px;
+  background: var(--md-surface-strong, rgba(15, 23, 42, 0.08));
+  overflow: hidden;
+}
+
+.fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--md-status-success-text, #166534);
+}
+
+.muted {
+  font-size: 13px;
+  color: var(--md-card-muted, rgba(15, 23, 42, 0.6));
+}
+
+.notice {
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--md-status-warning-border, #f4d08a);
+  background: var(--md-status-warning-bg, #fff7e6);
+  color: var(--md-status-warning-text, #6d4d00);
+  font-size: 13px;
+}
+
+.lists {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 16px;
+}
+
+.listBlock {
+  min-width: 0;
+}
+
+.listTitle {
+  margin: 0 0 6px;
+  font-size: 12px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  color: var(--md-card-muted, rgba(15, 23, 42, 0.6));
+}
+
+.list {
+  margin: 0;
+  padding: 0 0 0 18px;
+  max-height: 220px;
+  overflow-y: auto;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.list a {
+  color: var(--md-link, #d62293);
+  overflow-wrap: anywhere;
+}
+
+.list li {
+  overflow-wrap: anywhere;
+}
+
+.note {
+  margin: 8px 0 0;
+  font-size: 12px;
+  color: var(--md-card-muted, rgba(15, 23, 42, 0.6));
+}
+
+@media (max-width: 720px) {
+  .progress {
+    grid-template-columns: 1fr;
+  }
+}
