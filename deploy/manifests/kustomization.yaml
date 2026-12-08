@@ -28,16 +28,16 @@ resources:
 # pin (and the others) when a one-shot Job in deploy/jobs/ is run.
 images:
   - name: ghcr.io/cncf/maintainerd
-    newTag: main-5686f4b
+    newTag: main-d8db6e8
   - name: ghcr.io/cncf/maintainerd-dot-project-sync
-    newTag: main-5686f4b
+    newTag: main-d8db6e8
   - name: ghcr.io/cncf/maintainerd-fossa-poller
-    newTag: main-5686f4b
+    newTag: main-d8db6e8
   - name: ghcr.io/cncf/maintainerd-github-profile-sync
-    newTag: main-5686f4b
+    newTag: main-d8db6e8
   - name: ghcr.io/cncf/maintainerd-migrate
-    newTag: main-5686f4b
+    newTag: main-d8db6e8
   - name: ghcr.io/cncf/maintainerd-web
-    newTag: main-ec2b0b5
+    newTag: main-d8db6e8
   - name: ghcr.io/cncf/maintainerd-web-bff
-    newTag: main-5686f4b
+    newTag: main-d8db6e8
