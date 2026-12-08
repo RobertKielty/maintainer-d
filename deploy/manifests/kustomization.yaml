@@ -38,6 +38,6 @@ images:
   - name: ghcr.io/cncf/maintainerd-migrate
     newTag: main-5686f4b
   - name: ghcr.io/cncf/maintainerd-web
-    newTag: main-5686f4b
+    newTag: main-ec2b0b5
   - name: ghcr.io/cncf/maintainerd-web-bff
     newTag: main-5686f4b
