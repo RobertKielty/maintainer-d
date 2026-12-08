@@ -27,6 +27,7 @@ import (
 	"maintainerd/model"
 	"maintainerd/onboarding"
 	"maintainerd/plugins/fossa"
+	"maintainerd/projectlist"
 	"maintainerd/provenance"
 	"maintainerd/refparse"
 
@@ -117,6 +118,8 @@ type server struct {
 	fetchIssueStatus            func(ctx context.Context, owner, repo string, number int) (onboardingIssueStatus, error)
 	isLegacyRollCall            func(ctx context.Context, projectName string) bool
 	holdouts                    holdoutCache
+	fetchProjectList            func(ctx context.Context) ([]projectlist.Entry, error)
+	projectList                 projectListCache
 	createDotProjectPullRequest func(ctx context.Context, input dotProjectPullRequestInput, githubToken string) (*dotProjectPullRequestResponse, error)
 	githubClient                func(ctx context.Context, token string) *github.Client
 	lfxRuns                     *lfxEnrichmentRunStore
@@ -168,15 +171,13 @@ type onboardingIssueSummary struct {
 	// the issue body: ticked, unticked or missing.
 	DotProjectChecklist string `json:"dotProjectChecklist,omitempty"`
 	// GitHubOrg, DotProjectRepoURL and MaintainersFileURL are what the .project
-	// lookup found; LookupNote says why a value is empty.
+	// lookup found; LookupNote says why a value is empty. GitHubOrg comes only
+	// from the CNCF project list, and OrgSource names that list when it is set.
 	GitHubOrg          string `json:"githubOrg,omitempty"`
+	OrgSource          string `json:"orgSource,omitempty"`
 	DotProjectRepoURL  string `json:"dotProjectRepoUrl,omitempty"`
 	MaintainersFileURL string `json:"maintainersFileUrl,omitempty"`
 	LookupNote         string `json:"lookupNote,omitempty"`
-
-	// applicationIssue is the cncf/sandbox application issue the onboarding
-	// issue was created from ("ref: #N" in its body).
-	applicationIssue int
 }
 
 type onboardingIssueCache struct {
@@ -1850,36 +1851,43 @@ func testOnboardingIssues() []onboardingIssueSummary {
 			ProjectName: name,
 		}
 	}
-	ready := func(i onboardingIssueSummary, org string) onboardingIssueSummary {
-		i.DotProjectChecklist = onboarding.ChecklistTicked
+	listed := func(i onboardingIssueSummary, org string) onboardingIssueSummary {
 		i.GitHubOrg = org
+		i.OrgSource = orgSourceProjectList
+		return i
+	}
+	ready := func(i onboardingIssueSummary, org string) onboardingIssueSummary {
+		i = listed(i, org)
+		i.DotProjectChecklist = onboarding.ChecklistTicked
 		i.DotProjectRepoURL = "https://github.com/" + org + "/.project"
 		i.MaintainersFileURL = "https://github.com/" + org + "/.project/blob/main/maintainers.yaml"
 		return i
 	}
 
+	// 123 and 124 are in the project list with a repo and a maintainers.yaml.
 	kubeElasti := ready(issue(123, "KubeElasti"), "example-org")
 	skyloom := ready(issue(124, "Skyloom"), "skyloom-io")
 
-	tidewatch := issue(125, "Tidewatch")
+	// 125 is listed and has a .project repo, but no maintainers.yaml yet.
+	tidewatch := listed(issue(125, "Tidewatch"), "tidewatch-dev")
 	tidewatch.DotProjectChecklist = onboarding.ChecklistUnticked
-	tidewatch.GitHubOrg = "tidewatch-dev"
 	tidewatch.DotProjectRepoURL = "https://github.com/tidewatch-dev/.project"
-	tidewatch.LookupNote = "The .project repo has no maintainers.yaml yet."
+	tidewatch.LookupNote = noteNoMaintainers
 
-	quillstream := issue(126, "Quillstream")
+	// 126 is listed, but its org has no .project repo yet.
+	quillstream := listed(issue(126, "Quillstream"), "quillstream-io")
 	quillstream.DotProjectChecklist = onboarding.ChecklistUnticked
-	quillstream.GitHubOrg = "quillstream-io"
-	quillstream.LookupNote = "No .project repo at github.com/quillstream-io/.project yet."
+	quillstream.LookupNote = noteNoRepo
 
+	// 127 is not in the project list, so it waits for it.
 	marlinspike := issue(127, "Marlinspike")
 	marlinspike.DotProjectChecklist = onboarding.ChecklistMissing
-	marlinspike.LookupNote = "The onboarding issue has no \"ref: #N\" line pointing at the sandbox application."
+	marlinspike.LookupNote = noteNotListed
 
-	driftwood := issue(128, "Driftwood")
+	// 128 is listed, but checking its org on GitHub failed.
+	driftwood := listed(issue(128, "Driftwood"), "driftwood-labs")
 	driftwood.DotProjectChecklist = onboarding.ChecklistTicked
-	driftwood.GitHubOrg = "driftwood-labs"
-	driftwood.LookupNote = "No .project repo at github.com/driftwood-labs/.project yet."
+	driftwood.LookupNote = noteCheckFailed
 
 	// Project Atlas is seeded with this issue, so the table hides it; the status
 	// lookup serves its title for the project header.
@@ -7054,15 +7062,33 @@ func (s *server) fetchAndFilterOnboardingIssues(ctx context.Context) ([]onboardi
 	return raw, filtered, nil
 }
 
+// Lookup notes shown on a row; each says in a few words why a value is empty.
+const (
+	orgSourceProjectList = "CNCF project list"
+	noteListUnavailable  = "CNCF project list unavailable"
+	noteNotListed        = "Not in the CNCF project list yet"
+	noteNoRepo           = "No .project repo yet"
+	noteNoMaintainers    = "No maintainers.yaml yet"
+	noteCheckFailed      = "Could not check GitHub"
+)
+
 // enrichOnboardingIssuesFromGitHub finds each issue's .project repo and
-// maintainers file: the application issue named by "ref: #N" gives the project's
-// GitHub org, and the org's .project repo is then checked. Lookups run a few at
-// a time; a failure for one issue is recorded on that issue and never fails the list.
+// maintainers file. The org comes only from the CNCF project list: a project that
+// is not in the list waits until it is, and when the list cannot be read every
+// row says so. Lookups run a few at a time; a failure for one issue is recorded
+// on that issue and never fails the list.
 func (s *server) enrichOnboardingIssuesFromGitHub(ctx context.Context, issues []onboardingIssueSummary) []onboardingIssueSummary {
 	out := make([]onboardingIssueSummary, len(issues))
 	copy(out, issues)
-	client := s.githubClientForToken(ctx, s.githubToken)
-	repoClient := &dotproject.GitHubRepositoryClient{Client: client}
+	entries, listErr := s.projectListEntries(ctx)
+	if listErr != nil {
+		s.logger.Printf("web-bff: CNCF project list unavailable: %v", listErr)
+		for i := range out {
+			out[i].LookupNote = noteListUnavailable
+		}
+		return out
+	}
+	repoClient := &dotproject.GitHubRepositoryClient{Client: s.githubClientForToken(ctx, s.githubToken)}
 	sem := make(chan struct{}, 4)
 	var wg sync.WaitGroup
 	for i := range out {
@@ -7071,43 +7097,34 @@ func (s *server) enrichOnboardingIssuesFromGitHub(ctx context.Context, issues []
 		go func(issue *onboardingIssueSummary) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			s.locateDotProjectForIssue(ctx, client, repoClient, issue)
+			s.locateDotProjectForIssue(ctx, repoClient, entries, issue)
 		}(&out[i])
 	}
 	wg.Wait()
 	return out
 }
 
-func (s *server) locateDotProjectForIssue(ctx context.Context, client *github.Client, repoClient dotproject.RepositoryClient, issue *onboardingIssueSummary) {
-	if issue.applicationIssue == 0 {
-		issue.LookupNote = "The onboarding issue has no \"ref: #N\" line pointing at the sandbox application."
-		return
-	}
-	application, _, err := client.Issues.Get(ctx, "cncf", "sandbox", issue.applicationIssue)
-	if err != nil {
-		s.logger.Printf("web-bff: onboarding lookup issue=%d application=%d err=%v", issue.Number, issue.applicationIssue, err)
-		issue.LookupNote = fmt.Sprintf("Could not read application issue #%d.", issue.applicationIssue)
-		return
-	}
-	org := onboarding.ApplicationGitHubOrg(application.GetBody())
-	if org == "" {
-		issue.LookupNote = fmt.Sprintf("No GitHub org found in application issue #%d.", issue.applicationIssue)
+func (s *server) locateDotProjectForIssue(ctx context.Context, repoClient dotproject.RepositoryClient, entries []projectlist.Entry, issue *onboardingIssueSummary) {
+	org, listed := projectlist.Lookup(entries, issue.ProjectName)
+	if !listed {
+		issue.LookupNote = noteNotListed
 		return
 	}
 	issue.GitHubOrg = org
+	issue.OrgSource = orgSourceProjectList
 	location, err := dotproject.Locate(ctx, repoClient, org)
 	if err != nil {
 		s.logger.Printf("web-bff: onboarding lookup issue=%d org=%s err=%v", issue.Number, org, err)
-		issue.LookupNote = fmt.Sprintf("Could not check %s/.project on GitHub.", org)
+		issue.LookupNote = noteCheckFailed
 		return
 	}
 	if !location.RepoExists {
-		issue.LookupNote = fmt.Sprintf("No .project repo at github.com/%s/.project yet.", org)
+		issue.LookupNote = noteNoRepo
 		return
 	}
 	issue.DotProjectRepoURL = location.RepoURL
 	if location.MaintainersURL == "" {
-		issue.LookupNote = "The .project repo has no maintainers.yaml yet."
+		issue.LookupNote = noteNoMaintainers
 		return
 	}
 	issue.MaintainersFileURL = location.MaintainersURL
@@ -7137,9 +7154,6 @@ func (s *server) fetchOnboardingIssuesFromGitHub(ctx context.Context) ([]onboard
 				URL:                 issue.GetHTMLURL(),
 				ProjectName:         projectName,
 				DotProjectChecklist: onboarding.DotProjectChecklistState(issue.GetBody()),
-			}
-			if ref, ok := onboarding.ReferencedIssueNumber(issue.GetBody()); ok {
-				summary.applicationIssue = ref
 			}
 			issues = append(issues, summary)
 		}

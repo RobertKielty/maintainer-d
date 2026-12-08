@@ -29,7 +29,25 @@ Feature: Add new projects from onboarding issues
   Scenario: Projects that are not ready cannot be added yet
     When I open the Create Project page
     Then Add Project is disabled for the Tidewatch onboarding issue because its .project repo has no maintainers.yaml
-    And Add Project is disabled for the Quillstream onboarding issue, which links to its GitHub org with a cross
+    And Add Project is disabled for the Quillstream onboarding issue, which links to its listed org with a cross
+
+  Scenario: A project that is not in the CNCF project list waits
+    When I open the Create Project page
+    Then Add Project is disabled for the Marlinspike onboarding issue because it is not in the CNCF project list yet
+
+  Scenario: A failed lookup stays on its row
+    When I open the Create Project page
+    Then the Driftwood onboarding issue says it could not check GitHub and Add Project is disabled
+    And the KubeElasti onboarding issue is still ready to add
+
+  Scenario: Each ready row says its org came from the CNCF project list
+    When I open the Create Project page
+    Then the KubeElasti onboarding issue is labelled as coming from the CNCF project list
+    And the Create Project page has no horizontal scroll
+
+  Scenario: The page has no way to enter an org
+    When I open the Create Project page
+    Then the table has no field or button for entering an org
 
   Scenario: Add a project from an onboarding issue
     When I open the Create Project page

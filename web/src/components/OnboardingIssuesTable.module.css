@@ -94,14 +94,22 @@
   font-weight: 600;
 }
 
-.statusCell {
-  white-space: nowrap;
-}
-
 .statusLine {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 4px 8px;
+}
+
+.source {
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--md-border, rgba(15, 23, 42, 0.18));
+  background: var(--md-surface, rgba(15, 23, 42, 0.04));
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--md-card-muted, rgba(15, 23, 42, 0.6));
+  white-space: nowrap;
 }
 
 .statusLine a {

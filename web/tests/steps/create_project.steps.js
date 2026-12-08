@@ -107,31 +107,6 @@ Then(
   }
 );
 
-Then(
-  "Add Project is disabled for the Tidewatch onboarding issue because its .project repo has no maintainers.yaml",
-  async function () {
-    const row = this.page.getByTestId("issue-row-125");
-    await expect(row.getByRole("button", { name: "Add Project" })).toBeDisabled();
-    await expect(row.getByTitle("The .project repo has no maintainers.yaml yet.")).toBeVisible();
-  }
-);
-
-Then(
-  "Add Project is disabled for the Quillstream onboarding issue, which links to its GitHub org with a cross",
-  async function () {
-    const row = this.page.getByTestId("issue-row-126");
-    await expect(row.getByRole("button", { name: "Add Project" })).toBeDisabled();
-    await expect(row.getByRole("link", { name: "quillstream-io" })).toHaveAttribute(
-      "href",
-      "https://github.com/quillstream-io"
-    );
-    await expect(row.getByRole("img", { name: "Not found" })).toHaveCount(2);
-    await expect(
-      row.getByTitle("No .project repo at github.com/quillstream-io/.project yet.", { exact: false })
-    ).toBeVisible();
-  }
-);
-
 Then("the footnote shows the GitHub search used to find the onboarding issues", async function () {
   const link = this.page.getByRole("link", {
     name: 'repo:cncf/sandbox is:issue state:open label:"project onboarding"',
@@ -193,4 +168,72 @@ Then("the project page has no horizontal scroll", async function () {
     () => document.documentElement.scrollWidth - document.documentElement.clientWidth
   );
   expect(overflow).toBeLessThanOrEqual(0);
+});
+
+Then(
+  "Add Project is disabled for the Tidewatch onboarding issue because its .project repo has no maintainers.yaml",
+  async function () {
+    const row = this.page.getByTestId("issue-row-125");
+    await expect(row.getByRole("button", { name: "Add Project" })).toBeDisabled();
+    await expect(row.getByText("No maintainers.yaml yet")).toBeVisible();
+  }
+);
+
+Then(
+  "Add Project is disabled for the Quillstream onboarding issue, which links to its listed org with a cross",
+  async function () {
+    const row = this.page.getByTestId("issue-row-126");
+    await expect(row.getByRole("button", { name: "Add Project" })).toBeDisabled();
+    await expect(row.getByRole("link", { name: "quillstream-io" })).toHaveAttribute(
+      "href",
+      "https://github.com/quillstream-io"
+    );
+    await expect(row.getByRole("img", { name: "Not found" })).toHaveCount(2);
+    await expect(row.getByText("No .project repo yet")).toBeVisible();
+  }
+);
+
+Then(
+  "Add Project is disabled for the Marlinspike onboarding issue because it is not in the CNCF project list yet",
+  async function () {
+    const row = this.page.getByTestId("issue-row-127");
+    await expect(row.getByRole("button", { name: "Add Project" })).toBeDisabled();
+    await expect(row.getByText("Not in the CNCF project list yet")).toBeVisible();
+    await expect(row.getByRole("link", { name: /github\.com|example/ })).toHaveCount(0);
+  }
+);
+
+Then(
+  "the Driftwood onboarding issue says it could not check GitHub and Add Project is disabled",
+  async function () {
+    const row = this.page.getByTestId("issue-row-128");
+    await expect(row.getByText("Could not check GitHub")).toBeVisible();
+    await expect(row.getByRole("button", { name: "Add Project" })).toBeDisabled();
+  }
+);
+
+Then("the KubeElasti onboarding issue is still ready to add", async function () {
+  await expect(kubeElastiRow(this).getByRole("button", { name: "Add Project" })).toBeEnabled();
+});
+
+Then("the KubeElasti onboarding issue is labelled as coming from the CNCF project list", async function () {
+  await expect(kubeElastiRow(this).getByText("CNCF project list", { exact: true })).toBeVisible();
+});
+
+Then("the table has no field or button for entering an org", async function () {
+  await expect(this.page.locator("tbody input, tbody textarea")).toHaveCount(0);
+  await expect(this.page.getByRole("dialog")).toHaveCount(0);
+  await expect(this.page.getByRole("button", { name: /org/i })).toHaveCount(0);
+});
+
+Then("the Create Project page has no horizontal scroll", async function () {
+  const overflow = await this.page.evaluate(() => {
+    const wrap = document.querySelector("table")?.parentElement;
+    return {
+      page: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      table: wrap ? wrap.scrollWidth - wrap.clientWidth : 0,
+    };
+  });
+  expect(overflow.page).toBeLessThanOrEqual(0);
+  expect(overflow.table).toBeLessThanOrEqual(0);
 });

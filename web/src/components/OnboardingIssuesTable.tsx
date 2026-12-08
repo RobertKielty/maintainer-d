@@ -13,6 +13,7 @@ type OnboardingIssue = {
   projectName?: string;
   dotProjectChecklist?: "ticked" | "unticked" | "missing";
   githubOrg?: string;
+  orgSource?: string;
   dotProjectRepoUrl?: string;
   maintainersFileUrl?: string;
   lookupNote?: string;
@@ -82,6 +83,22 @@ function SearchFootnote({ query }: { query: string }) {
         <code>{query}</code>
       </a>
       . Issues that already have a project in maintainer-d are left out.
+    </p>
+  );
+}
+
+function ProjectListFootnote() {
+  return (
+    <p className={styles.footnote}>
+      Each project&apos;s <code>.project</code> repo is looked up under the org CNCF staff record for it in{" "}
+      <a
+        href="https://github.com/cncf/maintainer-manager/blob/main/maintainers/projects.csv"
+        target="_blank"
+        rel="noreferrer"
+      >
+        <code>maintainers/projects.csv</code>
+      </a>
+      . A project that is not listed there yet waits until it is.
     </p>
   );
 }
@@ -277,32 +294,38 @@ export default function OnboardingIssuesTable({
                     >
                       <StatusIcon found={hasRepo} />
                       {hasRepo ? (
-                        <a href={issue.dotProjectRepoUrl} target="_blank" rel="noreferrer">
-                          {shortUrl(issue.dotProjectRepoUrl as string)}
-                        </a>
+                        <>
+                          <a href={issue.dotProjectRepoUrl} target="_blank" rel="noreferrer">
+                            {shortUrl(issue.dotProjectRepoUrl as string)}
+                          </a>
+                          {issue.orgSource ? (
+                            <span className={styles.source}>{issue.orgSource}</span>
+                          ) : null}
+                        </>
                       ) : issue.githubOrg ? (
-                        <a
-                          href={`https://github.com/${issue.githubOrg}`}
-                          target="_blank"
-                          rel="noreferrer"
-                        >
-                          {issue.githubOrg}
-                        </a>
+                        <>
+                          <a
+                            href={`https://github.com/${issue.githubOrg}`}
+                            target="_blank"
+                            rel="noreferrer"
+                          >
+                            {issue.githubOrg}
+                          </a>
+                          {issue.lookupNote ? (
+                            <span className={styles.muted}>{issue.lookupNote}</span>
+                          ) : null}
+                        </>
                       ) : (
-                        <span className={styles.muted}>Org not found</span>
+                        <span className={styles.muted}>
+                          {issue.lookupNote || "Not in the CNCF project list yet"}
+                        </span>
                       )}
                     </span>
                   </td>
                   <td className={styles.statusCell}>
                     <span
                       className={styles.statusLine}
-                      title={
-                        hasFile
-                          ? undefined
-                          : hasRepo
-                            ? issue.lookupNote || "No maintainers.yaml in the .project repo."
-                            : "Needs the .project repo first."
-                      }
+                      title={hasFile ? undefined : hasRepo ? undefined : "Needs the .project repo first."}
                     >
                       <StatusIcon found={hasFile} />
                       {hasFile ? (
@@ -310,7 +333,9 @@ export default function OnboardingIssuesTable({
                           maintainers.yaml
                         </a>
                       ) : (
-                        <span className={styles.muted}>Not found</span>
+                        <span className={styles.muted}>
+                          {hasRepo ? issue.lookupNote || "No maintainers.yaml yet" : "Not found"}
+                        </span>
                       )}
                     </span>
                   </td>
@@ -365,6 +390,7 @@ export default function OnboardingIssuesTable({
         </table>
       </div>
       <SearchFootnote query={searchQuery} />
+      <ProjectListFootnote />
     </div>
   );
 }
