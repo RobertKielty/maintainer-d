@@ -185,6 +185,20 @@ func TestConfidenceFor(t *testing.T) {
 			want:       "weak",
 		},
 		{
+			name:    "matched by email query, email is the primary Emails entry",
+			user:    User{Emails: []UserEmail{{EmailAddress: "other@example.com"}, {EmailAddress: "fixture@example.com", IsPrimary: true}}},
+			email:   "fixture@example.com",
+			matched: matchedByEmail,
+			want:    "strong",
+		},
+		{
+			name:    "matched by email query, email is only a secondary Emails entry",
+			user:    User{Emails: []UserEmail{{EmailAddress: "primary@example.com", IsPrimary: true}, {EmailAddress: "fixture@example.com"}}},
+			email:   "fixture@example.com",
+			matched: matchedByEmail,
+			want:    "weak",
+		},
+		{
 			name: "no match signal at all",
 			user: user,
 			want: "weak",
@@ -206,6 +220,38 @@ func TestConfidenceFor(t *testing.T) {
 			assert.Equal(t, tc.want, got)
 		})
 	}
+}
+
+// A PCC record found by GitHub ID typically has an empty top-level Email and
+// keeps its address in Emails, with one entry marked IsPrimary. The
+// observation must carry that address, or the project sync never fills the
+// maintainer's email (seen on CAIPE, project 281).
+func TestEnrichCandidateRecordsPrimaryEmailFromEmailsList(t *testing.T) {
+	t.Parallel()
+
+	raw := json.RawMessage(`{"ID":"sfid-fixture-4","FirstName":"Fixture","LastName":"Person","Type":"contact",` +
+		`"GithubID":"https://github.com/fixture-handle",` +
+		`"Emails":[{"EmailAddress":"fixture@example.com","IsPrimary":true,"Active":true,"IsDeleted":false}]}`)
+	var user User
+	require.NoError(t, json.Unmarshal(raw, &user))
+	user.Raw = raw
+
+	var captured model.MaintainerIdentityObservation
+	enricher := &Enricher{
+		Store:  fakeObservationStore{maintainers: map[string]model.Maintainer{}, captured: &captured},
+		Client: &fakeSingleUserSearcher{user: user},
+	}
+
+	var summary dotproject.EnrichmentSummary
+	err := enricher.enrichCandidate(context.Background(), nil, candidate{
+		GitHubUser: "fixture-handle",
+		SourceRef:  "github:fixture-handle",
+	}, time.Now().UTC(), &summary)
+	require.NoError(t, err)
+
+	assert.Equal(t, "matched", captured.MatchStatus)
+	assert.Equal(t, "strong", captured.Confidence, "a claimed (contact) profile found by GitHub ID is strong")
+	assert.Equal(t, "fixture@example.com", captured.Email, "the address must come from the primary Emails entry when the top-level Email is empty")
 }
 
 // fakeGitHubMissEmailHitSearcher simulates the real searchUsers fallback:

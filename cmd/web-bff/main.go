@@ -5598,7 +5598,7 @@ func (r lfxIdentityResolver) ResolveMaintainerIdentity(ctx context.Context, gith
 		// read as strong; the identity loop below can still upgrade it to
 		// exact, mirroring lfx.confidenceFor.
 		reason = "single LFX user match by GitHub ID on an unclaimed (lead) profile"
-	case email != "" && strings.EqualFold(strings.TrimSpace(user.Email), email):
+	case email != "" && strings.EqualFold(user.PrimaryEmail(), email):
 		confidence = "strong"
 		reason = "single LFX user match by corroborated email"
 	default:
@@ -5608,7 +5608,7 @@ func (r lfxIdentityResolver) ResolveMaintainerIdentity(ctx context.Context, gith
 		UserID:     strings.TrimSpace(user.ID),
 		LFID:       strings.TrimSpace(user.Username),
 		Name:       firstNonEmpty(strings.TrimSpace(user.Name), strings.TrimSpace(user.FirstName+" "+user.LastName)),
-		Email:      strings.TrimSpace(user.Email),
+		Email:      user.PrimaryEmail(),
 		GitHubUser: githubHandle,
 		Confidence: confidence,
 		Reason:     reason,

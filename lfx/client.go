@@ -132,7 +132,37 @@ type User struct {
 	Type             string          `json:"Type"` // "lead" | "contact" - see LFX-USER-API-NOTES.MD finding 8
 	GithubID         string          `json:"GithubID"`
 	LastModifiedDate string          `json:"LastModifiedDate"`
-	Raw              json.RawMessage `json:"-"`
+	// Emails holds the profile's addresses. LFX leaves the top-level Email
+	// empty on many records and keeps the address here instead, with one
+	// entry marked IsPrimary - see LFX-USER-API-NOTES.MD finding 10.
+	Emails []UserEmail     `json:"Emails,omitempty"`
+	Raw    json.RawMessage `json:"-"`
+}
+
+// UserEmail is one entry of User.Emails.
+type UserEmail struct {
+	EmailAddress string `json:"EmailAddress"`
+	IsPrimary    bool   `json:"IsPrimary"`
+	IsDeleted    bool   `json:"IsDeleted"`
+	Active       bool   `json:"Active"`
+}
+
+// PrimaryEmail returns the address to contact the user on: the primary
+// Emails entry, else the first Emails entry, else the top-level Email.
+// Deleted entries are skipped. This is the order cncf/maintainer-manager uses
+// for the same PCC records.
+func (u User) PrimaryEmail() string {
+	for _, e := range u.Emails {
+		if address := strings.TrimSpace(e.EmailAddress); e.IsPrimary && !e.IsDeleted && address != "" {
+			return address
+		}
+	}
+	for _, e := range u.Emails {
+		if address := strings.TrimSpace(e.EmailAddress); !e.IsDeleted && address != "" {
+			return address
+		}
+	}
+	return strings.TrimSpace(u.Email)
 }
 
 type Identity struct {
@@ -147,7 +177,54 @@ type Identity struct {
 	Raw        json.RawMessage `json:"-"`
 }
 
+// SearchUsers calls /v2/users/search and returns every page of results.
+//
+// v2 matches githubID exactly and case-sensitively, and PCC usually stores
+// GithubID as a profile URL ("https://github.com/<handle>") rather than the
+// bare handle, so a bare-handle query alone misses those people. When
+// query.GitHubID is a bare handle, SearchUsers also searches for its URL form
+// and merges the results, dropping duplicates by ID. See
+// LFX-USER-API-NOTES.MD finding 16.
 func (c *Client) SearchUsers(ctx context.Context, query UserSearch) ([]User, error) {
+	users, err := c.searchUsersOnce(ctx, query)
+	if err != nil {
+		return nil, err
+	}
+	urlForm := gitHubProfileURL(query.GitHubID)
+	if urlForm == "" {
+		return users, nil
+	}
+	urlQuery := query
+	urlQuery.GitHubID = urlForm
+	more, err := c.searchUsersOnce(ctx, urlQuery)
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[string]struct{}, len(users)+len(more))
+	merged := make([]User, 0, len(users)+len(more))
+	for _, user := range append(users, more...) {
+		if id := strings.TrimSpace(user.ID); id != "" {
+			if _, ok := seen[id]; ok {
+				continue
+			}
+			seen[id] = struct{}{}
+		}
+		merged = append(merged, user)
+	}
+	return merged, nil
+}
+
+// gitHubProfileURL returns "https://github.com/<handle>" for a bare GitHub
+// handle, and "" for a blank value or one that is already a URL or path.
+func gitHubProfileURL(handle string) string {
+	handle = strings.TrimSpace(handle)
+	if handle == "" || strings.ContainsAny(handle, "/:") {
+		return ""
+	}
+	return "https://github.com/" + strings.TrimPrefix(handle, "@")
+}
+
+func (c *Client) searchUsersOnce(ctx context.Context, query UserSearch) ([]User, error) {
 	pageSize := query.PageSize
 	if pageSize <= 0 {
 		pageSize = 100

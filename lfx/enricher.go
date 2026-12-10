@@ -545,7 +545,7 @@ func (e *Enricher) writeRawObservation(projectID *uint, candidate candidate, now
 			if err := json.Unmarshal(payload.User, &user); err == nil {
 				observation.SourceUserID = strings.TrimSpace(user.ID)
 				observation.Name = firstNonEmpty(user.Name, strings.TrimSpace(user.FirstName+" "+user.LastName))
-				observation.Email = firstNonEmpty(user.Email, observation.Email)
+				observation.Email = firstNonEmpty(user.PrimaryEmail(), observation.Email)
 				observation.LFID = user.Username
 				observation.CompanyName = accountCompanyName(user.Account)
 				observation.SourceUserType = strings.TrimSpace(user.Type)
@@ -573,7 +573,7 @@ func confidenceFor(user User, identities []Identity, githubUser, email string, m
 			return "exact"
 		}
 	}
-	if email != "" && strings.EqualFold(user.Email, email) {
+	if email != "" && strings.EqualFold(user.PrimaryEmail(), email) {
 		return "strong"
 	}
 	// Granting "strong" here must be based on how the user was actually

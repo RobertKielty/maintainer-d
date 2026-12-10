@@ -64,7 +64,11 @@ func TestSearchUsersSetsAllQueryParamsAndCapturesRaw(t *testing.T) {
 
 	var gotQuery map[string][]string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotQuery = map[string][]string(r.URL.Query())
+		if gotQuery == nil {
+			// The first request carries the query as given; a second one
+			// repeats it with the GitHub profile URL form of githubID.
+			gotQuery = map[string][]string(r.URL.Query())
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"Data":[{"ID":"sfid-fixture-1","Name":"Fixture User","Email":"fixture@example.com","Username":"fixture-handle","Account":{"Name":"Fixture Org"},"Unmodelled":"kept-verbatim"}]}`))
 	}))
@@ -89,6 +93,129 @@ func TestSearchUsersSetsAllQueryParamsAndCapturesRaw(t *testing.T) {
 	assert.Equal(t, "sfid-fixture-1", users[0].ID)
 	assert.Equal(t, "Fixture User", users[0].Name)
 	assert.Contains(t, string(users[0].Raw), "kept-verbatim", "Raw must capture the exact bytes decoded, including unmodelled fields")
+}
+
+// PCC stores GithubID as a profile URL on most records and v2 matches it
+// exactly, so a bare-handle search must also try the URL form.
+func TestSearchUsersAlsoSearchesGitHubProfileURL(t *testing.T) {
+	t.Parallel()
+
+	var gotGitHubIDs []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		githubID := r.URL.Query().Get("githubID")
+		gotGitHubIDs = append(gotGitHubIDs, githubID)
+		w.Header().Set("Content-Type", "application/json")
+		switch githubID {
+		case "fixture-handle":
+			_, _ = w.Write([]byte(`{"Data":[{"ID":"sfid-bare","GithubID":"fixture-handle"},{"ID":"sfid-both","GithubID":"fixture-handle"}]}`))
+		case "https://github.com/fixture-handle":
+			_, _ = w.Write([]byte(`{"Data":[{"ID":"sfid-url","GithubID":"https://github.com/fixture-handle","Type":"contact"},{"ID":"sfid-both","GithubID":"fixture-handle"}]}`))
+		default:
+			_, _ = w.Write([]byte(`{"Data":[]}`))
+		}
+	}))
+	defer server.Close()
+
+	client := &Client{BaseURL: server.URL, HTTPClient: server.Client()}
+
+	users, err := client.SearchUsers(context.Background(), UserSearch{GitHubID: "fixture-handle"})
+	require.NoError(t, err)
+
+	assert.Equal(t, []string{"fixture-handle", "https://github.com/fixture-handle"}, gotGitHubIDs)
+	ids := make([]string, 0, len(users))
+	for _, user := range users {
+		ids = append(ids, user.ID)
+	}
+	assert.Equal(t, []string{"sfid-bare", "sfid-both", "sfid-url"}, ids, "results are merged in arrival order with duplicates dropped by ID")
+}
+
+func TestSearchUsersDoesNotRewriteNonHandleQueries(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name  string
+		query UserSearch
+		want  []string
+	}{
+		{name: "url form already", query: UserSearch{GitHubID: "https://github.com/fixture-handle"}, want: []string{"https://github.com/fixture-handle"}},
+		{name: "email only", query: UserSearch{Email: "fixture@example.com"}, want: []string{""}},
+		{name: "username only", query: UserSearch{Username: "fixture-handle"}, want: []string{""}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var gotGitHubIDs []string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				gotGitHubIDs = append(gotGitHubIDs, r.URL.Query().Get("githubID"))
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"Data":[]}`))
+			}))
+			defer server.Close()
+
+			client := &Client{BaseURL: server.URL, HTTPClient: server.Client()}
+			_, err := client.SearchUsers(context.Background(), tc.query)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, gotGitHubIDs)
+		})
+	}
+}
+
+func TestSearchUsersDecodesEmailsList(t *testing.T) {
+	t.Parallel()
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"Data":[{"ID":"sfid-fixture-1","Emails":[{"EmailAddress":"fixture@example.com","IsPrimary":true,"Active":true}]}]}`))
+	}))
+	defer server.Close()
+
+	client := &Client{BaseURL: server.URL, HTTPClient: server.Client()}
+	users, err := client.SearchUsers(context.Background(), UserSearch{Email: "fixture@example.com"})
+	require.NoError(t, err)
+	require.Len(t, users, 1)
+	assert.Empty(t, users[0].Email)
+	assert.Equal(t, "fixture@example.com", users[0].PrimaryEmail())
+}
+
+func TestUserPrimaryEmail(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name string
+		user User
+		want string
+	}{
+		{name: "empty", user: User{}, want: ""},
+		{name: "top-level only", user: User{Email: " top@example.com "}, want: "top@example.com"},
+		{name: "primary entry wins over top-level and earlier entries", user: User{
+			Email: "top@example.com",
+			Emails: []UserEmail{
+				{EmailAddress: "first@example.com"},
+				{EmailAddress: "primary@example.com", IsPrimary: true},
+			},
+		}, want: "primary@example.com"},
+		{name: "no primary falls back to first entry", user: User{
+			Email:  "top@example.com",
+			Emails: []UserEmail{{EmailAddress: "first@example.com"}, {EmailAddress: "second@example.com"}},
+		}, want: "first@example.com"},
+		{name: "deleted primary is skipped", user: User{
+			Emails: []UserEmail{
+				{EmailAddress: "gone@example.com", IsPrimary: true, IsDeleted: true},
+				{EmailAddress: "kept@example.com"},
+			},
+		}, want: "kept@example.com"},
+		{name: "only deleted entries fall back to top-level", user: User{
+			Email:  "top@example.com",
+			Emails: []UserEmail{{EmailAddress: "gone@example.com", IsPrimary: true, IsDeleted: true}},
+		}, want: "top@example.com"},
+		{name: "blank entries are skipped", user: User{
+			Emails: []UserEmail{{EmailAddress: "  ", IsPrimary: true}, {EmailAddress: "real@example.com"}},
+		}, want: "real@example.com"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.want, tc.user.PrimaryEmail())
+		})
+	}
 }
 
 func TestSearchUsersOmitsEmptyQueryParams(t *testing.T) {
