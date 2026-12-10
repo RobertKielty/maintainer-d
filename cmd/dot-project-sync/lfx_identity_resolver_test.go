@@ -214,3 +214,44 @@ func TestLFXIdentityResolverEmailFallbackWithMatchingPrimaryEmailIsStrong(t *tes
 	assert.Equal(t, "strong", result.Confidence)
 	assert.Equal(t, "single LFX user match by corroborated email", result.Reason)
 }
+
+// PCC records found by GitHub ID often leave the top-level Email empty and
+// keep the address in Emails, so the resolver must read it from there.
+func TestLFXIdentityResolverTakesEmailFromEmailsList(t *testing.T) {
+	t.Parallel()
+
+	resolver := lfxIdentityResolver{
+		client: &fakeGitHubIDClient{
+			githubIDMatch: lfx.User{
+				ID:       "sfid-fixture-8",
+				GithubID: "https://github.com/fixture-handle",
+				Type:     "contact",
+				Emails:   []lfx.UserEmail{{EmailAddress: "other@example.org"}, {EmailAddress: "maintainer@example.org", IsPrimary: true}},
+			},
+		},
+	}
+
+	result, err := resolver.ResolveMaintainerIdentity(context.Background(), "fixture-handle", "")
+	require.NoError(t, err)
+	assert.Equal(t, "strong", result.Confidence)
+	assert.Equal(t, "maintainer@example.org", result.Email, "the primary Emails entry is the address to use when the top-level Email is empty")
+}
+
+func TestLFXIdentityResolverEmailFallbackOnSecondaryAddressStaysWeak(t *testing.T) {
+	t.Parallel()
+
+	resolver := lfxIdentityResolver{
+		client: &fakeEmailFallbackClient{
+			emailMatch: lfx.User{
+				ID:     "sfid-fixture-9",
+				Type:   "contact",
+				Emails: []lfx.UserEmail{{EmailAddress: "primary@example.org", IsPrimary: true}, {EmailAddress: "secondary@example.org"}},
+			},
+		},
+	}
+
+	result, err := resolver.ResolveMaintainerIdentity(context.Background(), "fixture-handle", "secondary@example.org")
+	require.NoError(t, err)
+	assert.Equal(t, "weak", result.Confidence, "corroboration needs the profile's primary address, which LFX's email search does not require")
+	assert.Equal(t, "primary@example.org", result.Email)
+}

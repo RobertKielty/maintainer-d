@@ -180,6 +180,13 @@ Each entry is tagged **[LFX]** (a platform-side quirk/bug to be aware of, not ou
     `BugZilla`, `PiperMail`). Observed live with 7 keys populated on one entry. Matching on the
     single `Email` field can miss a person whose query address is a verified secondary email — a
     plausible contributor to false `weak` confidence results. *(spec + observed)*
+    *(Fixed: `lfx.User` now models `Emails`, and `User.PrimaryEmail()` picks the non-deleted
+    `IsPrimary` entry, then the first non-deleted entry, then the top-level `Email` - the order
+    cncf/maintainer-manager uses. The enricher and both identity resolvers read it. The CAIPE
+    probe in finding 16 showed the top-level `Email` empty on every matched record, so before this
+    fix no LFX match could supply an email. Email corroboration still compares only the primary
+    address: LFX's email search already matches secondary addresses, so counting those would make
+    every email-fallback match `strong`.)*
 
 11. **[LFX] `GetUserIdentities` has no v2 equivalent, and its own description is unreliable.**
     `/v1/users/{salesforceID}/identities` is the only identities resource in the document.
@@ -239,3 +246,28 @@ Each entry is tagged **[LFX]** (a platform-side quirk/bug to be aware of, not ou
     `client.go` itself builds every real request path); re-running is what would produce trustworthy
     evidence either way. *(observed; self-caught bug in this repo's own probe tests, not an LFX
     finding)*
+
+16. **[LFX + maintainer-d] v2 `githubID` is an exact, case-sensitive match, and PCC usually stores
+    `GithubID` as a profile URL.** On the CAIPE project (2026-12-10), maintainer-d's project sync
+    found no LFX profile for any of eight maintainers, while cncf/maintainer-manager found five.
+    A read-only probe with a personal `lfx auth token` showed why:
+
+    | query | profiles found (of 8 handles) |
+    |---|---|
+    | v2 `githubID=<handle>` (what maintainer-d sent) | 0 |
+    | v2 `githubID=https://github.com/<handle>` | 5, all `contact` |
+    | v2 `githubID=github.com/<handle>` or upper-cased handle | 0 |
+    | v1 `githubID=<handle>` (substring), then normalised to a bare handle | 5, plus 1 extra `lead` |
+
+    Every matched record had `GithubID` set to `https://github.com/<handle>` and an empty top-level
+    `Email` (see finding 10). maintainer-manager works because it searches v1, which matches
+    substrings, and then reduces each `GithubID` to a bare lowercase handle before comparing
+    (`_normalize_github_handle` in its `scripts/update_project_maintainers.py`).
+    **maintainer-d fix:** `Client.SearchUsers` searches both the bare handle and
+    `https://github.com/<handle>` and merges the results by `ID`. It stays on v2, because v1 also
+    returns stale `lead` rows for the same person (one handle above), which makes the match
+    ambiguous. **Still open:** v2 is case-sensitive and the enricher lowercases handles, so a
+    record stored as `https://github.com/MixedCase` is still missed; other stored shapes
+    (`http://`, trailing slash, `www.`) are missed too. A v1 search with normalisation as a last
+    resort would catch them. Results may also differ for the production M2M client (finding 4).
+    *(observed)*

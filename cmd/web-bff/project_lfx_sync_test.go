@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"maintainerd/db"
+	"maintainerd/lfx"
 	"maintainerd/model"
 
 	"github.com/google/go-github/v55/github"
@@ -206,6 +207,67 @@ func TestProjectLFXSyncFillsMissingEmailsFromLFXWithoutTouchingFossa(t *testing.
 	at, status := s.lastProjectLFXSync(project.ID)
 	require.NotNil(t, at)
 	assert.Equal(t, "succeeded", status)
+}
+
+// TestProjectLFXSyncFindsEmailOnURLFormGitHubIDProfile reproduces CAIPE
+// (project 281): PCC stores GithubID as "https://github.com/<handle>", which
+// v2 search matches exactly, and keeps the address in Emails with the
+// top-level Email empty. A real lfx.Client and Enricher run against a fake
+// LFX that behaves that way, and the maintainer's email must be filled.
+func TestProjectLFXSyncFindsEmailOnURLFormGitHubIDProfile(t *testing.T) {
+	s, project, _ := projectSyncTestServer(t, roleStaff)
+	dbConn := s.store.DB()
+
+	found := model.Maintainer{Name: "Found", Email: "EMAIL_MISSING", GitHubAccount: "found-example"}
+	absent := model.Maintainer{Name: "Absent", Email: "EMAIL_MISSING", GitHubAccount: "absent-example"}
+	for _, m := range []*model.Maintainer{&found, &absent} {
+		require.NoError(t, dbConn.Create(m).Error)
+		linkLegacyTeam(t, dbConn, project.ID, m)
+	}
+
+	var githubIDs []string
+	fakeLFX := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/user-service/v2/users/search":
+			githubID := r.URL.Query().Get("githubID")
+			githubIDs = append(githubIDs, githubID)
+			if githubID == "https://github.com/found-example" {
+				_, _ = w.Write([]byte(`{"Data":[{"ID":"sfid-found","FirstName":"Found","LastName":"Example","Type":"contact",` +
+					`"GithubID":"https://github.com/found-example",` +
+					`"Emails":[{"EmailAddress":"found@example.org","IsPrimary":true,"Active":true,"IsDeleted":false}]}]}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"Data":[]}`))
+		case strings.HasSuffix(r.URL.Path, "/identities"):
+			_, _ = w.Write([]byte(`{"Data":[]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(fakeLFX.Close)
+
+	enricher := &lfx.Enricher{
+		Store:     s.store,
+		Client:    &lfx.Client{BaseURL: fakeLFX.URL, HTTPClient: fakeLFX.Client()},
+		EnrichAll: true,
+	}
+	summary, err := enricher.EnrichProject(context.Background(), *project, nil)
+	require.NoError(t, err)
+	assert.Equal(t, 1, summary.Matched)
+	assert.Contains(t, githubIDs, "found-example")
+	assert.Contains(t, githubIDs, "https://github.com/found-example", "the URL form of the handle must be searched")
+
+	filled := s.fillMissingEmailsFromLFX(*project, "staff-tester", nil)
+	assert.Equal(t, 1, filled)
+
+	emailOf := func(id uint) string {
+		var m model.Maintainer
+		require.NoError(t, dbConn.First(&m, id).Error)
+		return m.Email
+	}
+	assert.Equal(t, "found@example.org", emailOf(found.ID), "the primary Emails entry of the URL-form profile supplies the email")
+	assert.Equal(t, "EMAIL_MISSING", emailOf(absent.ID), "a maintainer with no LFX profile keeps no email")
 }
 
 func TestLastProjectLFXSyncIsEmptyForNeverSyncedProject(t *testing.T) {
