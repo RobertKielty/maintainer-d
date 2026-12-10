@@ -38,6 +38,19 @@ Feature: Scanner services onboarding stats
     Then the registered users for "Project Fossa Full" read as accepted of sent, with a percentage only when some were sent
     And the registered users for "Project Fossa Invites" count at least 4 sent, including invitations that did not succeed
 
+  Scenario: Registered users show the team's members beside the invitations
+    Given I am signed in as a staff member
+    When I open the scanner services onboarding stats page
+    Then the registered users for "Project Fossa Partial" show 2 members on the team
+    And the registered users for "Project Fossa Full" show 3 members on the team
+    And the registered users for "Project Fossa Invites" show 4 members on the team, kept from the last good read
+
+  Scenario: Imported projects that are not counted are listed with the reason
+    Given I am signed in as a staff member
+    When I open the scanner services onboarding stats page
+    Then for "Project Fossa Partial" the scanned repos note 1 imported project not counted
+    And the note lists "internal-tool" as not on GitHub
+
   Scenario: Repositories are counted and shown as a percentage
     Given I am signed in as a staff member
     When I open the scanner services onboarding stats page

@@ -112,9 +112,15 @@ func statsServer(t *testing.T) *statsFixture {
 		fetchTeamProjects: func(_ context.Context, teamID uint) (fossa.ImportedProjects, error) {
 			f.reads.Add(1)
 			if teamID == 601 {
-				return imported("git+github.com/alpha-org/api", "git+github.com/alpha-org/web"), nil
+				return imported("git+github.com/alpha-org/api", "git+github.com/alpha-org/web", "git+github.com/alpha-org/gone"), nil
 			}
 			return imported("git+github.com/bravo/core"), nil
+		},
+		fetchTeamMemberCount: func(_ context.Context, teamID uint) (int, error) {
+			if teamID == 601 {
+				return 7, nil
+			}
+			return 2, nil
 		},
 		listOrgRepos: func(_ context.Context, org string) ([]orgRepo, error) {
 			return []orgRepo{repo(org, "api", false), repo(org, "web", false), repo(org, "docs", false), repo(org, ".project", false)}, nil
@@ -202,6 +208,62 @@ func TestScannerStatsFiguresFollowTheRecordedReading(t *testing.T) {
 	assert.Nil(t, bravo.NotAdded)
 	assert.Nil(t, bravo.PercentScanned)
 	assert.Equal(t, reasonNoGitHubOrg, bravo.ComparisonReason)
+}
+
+// A team's members count however they joined: openGemini's five members were
+// added on FOSSA by hand before maintainer-d sent invitations, so its
+// invitation figures were 0/0.
+func TestScannerStatsShowsTheTeamsMembersBesideTheInvitations(t *testing.T) {
+	f := statsServer(t)
+	f.rows(t)
+	f.waitForRefresh(t)
+	rows := f.rows(t)
+
+	alpha := rows["Alpha Project"]
+	require.NotNil(t, alpha.TeamMembers)
+	assert.Equal(t, 7, *alpha.TeamMembers)
+	assert.Equal(t, 3, alpha.UsersAccepted, "the invitation figures are unchanged")
+	assert.Equal(t, 5, alpha.UsersSent)
+
+	bravo := rows["Bravo"]
+	require.NotNil(t, bravo.TeamMembers)
+	assert.Equal(t, 2, *bravo.TeamMembers, "a team with no invitations still shows its members")
+	assert.Zero(t, bravo.UsersSent)
+}
+
+func TestAFailedMemberReadKeepsTheLastCount(t *testing.T) {
+	f := statsServer(t)
+	f.rows(t)
+	f.waitForRefresh(t)
+
+	f.s.fetchTeamMemberCount = func(context.Context, uint) (int, error) {
+		return 0, errors.New("FOSSA returned HTTP 503")
+	}
+	_, err := f.s.scannerStats(context.Background(), true)
+	require.NoError(t, err)
+	f.waitForRefresh(t)
+
+	alpha := f.rows(t)["Alpha Project"]
+	require.NotNil(t, alpha.TeamMembers, "the last good count is kept, never shown as zero")
+	assert.Equal(t, 7, *alpha.TeamMembers)
+}
+
+func TestScannerStatsListsImportedProjectsItDoesNotCount(t *testing.T) {
+	f := statsServer(t)
+	f.rows(t)
+	f.waitForRefresh(t)
+	rows := f.rows(t)
+
+	alpha := rows["Alpha Project"]
+	require.NotNil(t, alpha.Scanned)
+	assert.Equal(t, 2, *alpha.Scanned)
+	require.Len(t, alpha.Uncounted, 1)
+	assert.Equal(t, "git+github.com/alpha-org/gone", alpha.Uncounted[0].Title)
+	assert.Equal(t, uncountedNotInOrg, alpha.Uncounted[0].Reason)
+
+	bravo := rows["Bravo"]
+	assert.NotNil(t, bravo.Uncounted)
+	assert.Empty(t, bravo.Uncounted, "without a GitHub org nothing is compared, so nothing is left out")
 }
 
 func TestScannerStatsNothingToAdd(t *testing.T) {

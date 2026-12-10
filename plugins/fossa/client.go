@@ -467,6 +467,40 @@ func (c *Client) FetchTeamMembers(teamID uint) ([]TeamMember, error) {
 	return allMembers, nil
 }
 
+// TeamMemberCount returns how many members a FOSSA team has, as its Members tab
+// shows them. One request is enough: FOSSA reports the total on every page. It
+// uses the same bounded HTTP client as ListTeamProjects, so a slow FOSSA cannot
+// hold a background read open.
+func (c *Client) TeamMemberCount(teamID uint) (int, error) {
+	endpoint := fmt.Sprintf("%s/teams/%d/members", c.APIBase, teamID)
+	req, err := http.NewRequest(http.MethodGet, endpoint, nil)
+	if err != nil {
+		return 0, fmt.Errorf("failed to create request: %w", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+c.APIKey)
+	req.Header.Set("Accept", "application/json")
+	resp, err := teamProjectsClient.Do(req)
+	if err != nil {
+		return 0, fmt.Errorf("count team members: %w", err)
+	}
+	body, readErr := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	_ = resp.Body.Close()
+	if readErr != nil {
+		return 0, fmt.Errorf("failed to read response body: %w", readErr)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		return 0, fmt.Errorf("FOSSA returned HTTP %d counting team %d members%s", resp.StatusCode, teamID, errorDetail(body))
+	}
+	var members TeamMembers
+	if err := json.Unmarshal(body, &members); err != nil {
+		return 0, fmt.Errorf("failed to decode response: %w", err)
+	}
+	if members.TotalCount > len(members.Results) {
+		return members.TotalCount, nil
+	}
+	return len(members.Results), nil
+}
+
 // AddUserToTeamByEmail attempts to add a user to a FOSSA team by email.
 // If roleID is not 0, it will be included; otherwise the server default role is used.
 // Returns ErrUserAlreadyMember for idempotent behavior when applicable.

@@ -73,6 +73,54 @@ func TestCompareReposLeavesOutArchivedAndMetadataRepos(t *testing.T) {
 	assert.Equal(t, "https://github.com/acme/docs", got.NotImported[0].URL)
 }
 
+// Every imported project is either counted or listed as uncounted with a reason,
+// so the counts reconcile with the team's total on FOSSA (openGemini had 29
+// projects but 28 counted: one repository no longer existed in the org).
+func TestCompareReposListsEveryUncountedImportWithItsReason(t *testing.T) {
+	const org = "acme"
+	repos := []orgRepo{repo(org, "api", false), repo(org, "web", false), repo(org, "old", true), repo(org, ".project", false)}
+	projects := imported(
+		"git+github.com/acme/api",
+		"git+github.com/acme/web",
+		"git+github.com/acme/web$release", // a second import of web
+		"git+github.com/acme/demo",        // deleted from the org
+		"git+github.com/other/elsewhere",  // another org
+		"git+github.com/acme/old",         // archived
+		"git+github.com/acme/.project",    // the metadata repository
+		"custom+162/internal-tool",        // not on GitHub
+	)
+	got := compareRepos(org, projects, repos)
+
+	assert.Equal(t, 2, got.Imported)
+	reasons := map[string]string{}
+	for _, entry := range got.Uncounted {
+		reasons[entry.Title] = entry.Reason
+	}
+	assert.Equal(t, map[string]string{
+		"git+github.com/acme/web$release": uncountedImportedTwice,
+		"git+github.com/acme/demo":        uncountedNotInOrg,
+		"git+github.com/other/elsewhere":  uncountedOtherOrg,
+		"git+github.com/acme/old":         uncountedArchived,
+		"git+github.com/acme/.project":    uncountedMetadata,
+		"custom+162/internal-tool":        uncountedNotOnGitHub,
+	}, reasons)
+	assert.Equal(t, len(projects.Results), got.Imported+len(got.Uncounted), "counted plus uncounted is every project in the team")
+	for _, entry := range got.Uncounted {
+		if entry.Reason == uncountedNotOnGitHub {
+			assert.Empty(t, entry.URL)
+		} else {
+			assert.NotEmpty(t, entry.URL)
+		}
+	}
+}
+
+func TestCompareReposHasNoUncountedWhenEverythingCounts(t *testing.T) {
+	const org = "acme"
+	got := compareRepos(org, imported("git+github.com/acme/api"), []orgRepo{repo(org, "api", false)})
+	assert.NotNil(t, got.Uncounted, "an empty list, never null, so the page need not guard against it")
+	assert.Empty(t, got.Uncounted)
+}
+
 func TestCompareReposOrdersMissingRepos(t *testing.T) {
 	org := "acme"
 	got := compareRepos(org, imported(), []orgRepo{repo(org, "zeta", false), repo(org, "Alpha", false), repo(org, "mid", false)})

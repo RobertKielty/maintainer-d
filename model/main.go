@@ -366,6 +366,14 @@ type ScannerReading struct {
 	ScannedRepos     int
 	NotAddedRepos    *int
 	ComparisonReason string `gorm:"size:200"`
+	// UncountedImported lists, as JSON, the projects imported into the team that
+	// ScannedRepos leaves out (not in the org, archived, the .project repository,
+	// not on GitHub, or imported twice), each with its reason. Empty when there
+	// are none or when no comparison with GitHub was made.
+	UncountedImported string `gorm:"type:text"`
+	// TeamMembers is how many members the team has on the service, nil until it
+	// is read. It is kept when a later read of it fails.
+	TeamMembers *int
 	// AttemptedAt is the latest attempt to read, good or not. LastError is the
 	// plain-language cause of the latest attempt's failure, empty when it worked.
 	AttemptedAt *time.Time

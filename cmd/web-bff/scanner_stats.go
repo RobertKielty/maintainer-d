@@ -45,6 +45,10 @@ type scannerStatsRow struct {
 	UsersAccepted int  `json:"usersAccepted"`
 	UsersSent     int  `json:"usersSent"`
 	UsersPercent  *int `json:"usersPercent"`
+	// TeamMembers is how many members the team has on the service, however they
+	// joined; the invitation figures above only count invitations maintainer-d
+	// sent. Nil until it has been read.
+	TeamMembers *int `json:"teamMembers"`
 
 	// Scanned, NotAdded and PercentScanned are nil when the figure is unavailable:
 	// never read, or (for NotAdded and PercentScanned) no comparison with GitHub.
@@ -53,6 +57,10 @@ type scannerStatsRow struct {
 	PercentScanned   *int   `json:"percentScanned"`
 	NothingToAdd     bool   `json:"nothingToAdd"`
 	ComparisonReason string `json:"comparisonReason,omitempty"`
+	// Uncounted lists the projects imported into the team that Scanned leaves
+	// out, with the reason for each, so Scanned plus len(Uncounted) matches the
+	// team's project total on the service.
+	Uncounted []uncountedRepo `json:"uncounted"`
 
 	// ReadAt and AgeSeconds describe the last good reading; Stale is set when it is
 	// older than scannerStaleAfter. ReadFailed says the latest read failed (a
@@ -261,6 +269,7 @@ func (s *server) scannerStats(ctx context.Context, force bool) (scannerStatsResp
 			Service:       scanningServiceFossa,
 			UsersSent:     sent[c.project.ID],
 			UsersAccepted: onTeam[c.project.ID],
+			Uncounted:     []uncountedRepo{},
 			Refreshing:    s.scannerRefresh.isRefreshing(c.project.ID),
 		}
 		row.TeamName = fossaTeamName(c.team, c.project)
@@ -295,6 +304,9 @@ func fossaTeamName(team model.RemoteTeam, project model.Project) string {
 func applyReading(row *scannerStatsRow, reading model.ScannerReading, now time.Time) {
 	row.ReadFailed = reading.LastError != ""
 	row.ReadFailure = reading.LastError
+	if reading.TeamMembers != nil {
+		row.TeamMembers = intPtr(*reading.TeamMembers)
+	}
 	if reading.ReadAt == nil {
 		return // never read successfully: the figures stay unavailable
 	}
@@ -308,6 +320,12 @@ func applyReading(row *scannerStatsRow, reading model.ScannerReading, now time.T
 	row.Stale = now.Sub(at) > scannerStaleAfter
 	row.Scanned = intPtr(reading.ScannedRepos)
 	row.ComparisonReason = reading.ComparisonReason
+	if reading.UncountedImported != "" {
+		var uncounted []uncountedRepo
+		if err := json.Unmarshal([]byte(reading.UncountedImported), &uncounted); err == nil && uncounted != nil {
+			row.Uncounted = uncounted
+		}
+	}
 	if reading.NotAddedRepos == nil {
 		return
 	}
@@ -322,26 +340,36 @@ func applyReading(row *scannerStatsRow, reading model.ScannerReading, now time.T
 
 // readingFromReport turns a scanning report into the figures to record. ok is
 // false, with a plain-language failure, when the service could not be read.
-func readingFromReport(report scanningReport) (scanned int, notAdded *int, comparisonReason, failure string, ok bool) {
+func readingFromReport(report scanningReport) (scanned int, notAdded *int, uncounted []uncountedRepo, comparisonReason, failure string, ok bool) {
 	if !report.HasTeam {
-		return 0, nil, "", "The project has no FOSSA team.", false
+		return 0, nil, nil, "", "The project has no FOSSA team.", false
 	}
 	if !report.Available {
-		return 0, nil, "", report.Reason, false
+		return 0, nil, nil, "", report.Reason, false
 	}
 	if report.Comparison.Available {
 		missing := report.Comparison.Total - report.Comparison.Imported
-		return report.Comparison.Imported, &missing, "", "", true
+		return report.Comparison.Imported, &missing, report.Comparison.Uncounted, "", "", true
 	}
 	// Without GitHub's list the archived and .project repositories cannot be
 	// told apart, so the scanned figure is every repository in the team.
-	return report.ImportedCount, nil, report.Comparison.Reason, "", true
+	return report.ImportedCount, nil, nil, report.Comparison.Reason, "", true
 }
 
 // recordReading stores the outcome of one read. A failure only records the
-// attempt and its cause, so the last good reading stays as it was.
-func (s *server) recordReading(serviceID uint, c scannerCandidate, report scanningReport, at time.Time) error {
-	scanned, notAdded, reason, failure, ok := readingFromReport(report)
+// attempt and its cause, so the last good reading stays as it was. members is
+// the team's member count, or nil when it could not be read, which keeps the
+// count already recorded.
+func (s *server) recordReading(serviceID uint, c scannerCandidate, report scanningReport, members *int, at time.Time) error {
+	scanned, notAdded, uncounted, reason, failure, ok := readingFromReport(report)
+	uncountedJSON := ""
+	if len(uncounted) > 0 {
+		body, err := json.Marshal(uncounted)
+		if err != nil {
+			return err
+		}
+		uncountedJSON = string(body)
+	}
 	var reading model.ScannerReading
 	err := s.store.DB().Where("project_id = ? AND service_id = ?", c.project.ID, serviceID).
 		Attrs(model.ScannerReading{ProjectID: c.project.ID, ServiceID: serviceID}).
@@ -351,10 +379,14 @@ func (s *server) recordReading(serviceID uint, c scannerCandidate, report scanni
 	}
 	reading.RemoteTeamID = c.team.RemoteTeamID
 	reading.AttemptedAt = &at
+	if members != nil {
+		reading.TeamMembers = members
+	}
 	if ok {
 		reading.ReadAt = &at
 		reading.ScannedRepos = scanned
 		reading.NotAddedRepos = notAdded
+		reading.UncountedImported = uncountedJSON
 		reading.ComparisonReason = reason
 		reading.LastError = ""
 	} else {
@@ -412,7 +444,15 @@ func (s *server) startScannerRefresh(serviceID uint, candidates []scannerCandida
 				defer func() { <-sem }()
 				project := c.project
 				report := s.fossaReport(ctx, &project)
-				if err := s.recordReading(serviceID, c, report, time.Now()); err != nil {
+				var members *int
+				if report.HasTeam {
+					if count, err := s.teamMemberCount(ctx, c.team.RemoteTeamID); err != nil {
+						s.logger.Printf("web-bff: scanner stats: team members project=%d team=%d: %v", c.project.ID, c.team.RemoteTeamID, err)
+					} else {
+						members = &count
+					}
+				}
+				if err := s.recordReading(serviceID, c, report, members, time.Now()); err != nil {
 					s.logger.Printf("web-bff: scanner stats: record reading project=%d: %v", c.project.ID, err)
 				}
 				state.mu.Lock()

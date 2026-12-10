@@ -175,6 +175,28 @@
   color: var(--md-card-muted, rgba(15, 23, 42, 0.6));
 }
 
+.subline {
+  display: block;
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--md-card-muted, rgba(15, 23, 42, 0.6));
+}
+
+.uncounted {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--md-card-muted, rgba(15, 23, 42, 0.6));
+}
+
+.uncounted summary {
+  cursor: pointer;
+}
+
+.uncounted ul {
+  margin: 4px 0 0;
+  padding-left: 16px;
+}
+
 .readingStatus {
   display: flex;
   align-items: center;

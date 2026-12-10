@@ -142,7 +142,7 @@ const parseUsers = (text) => {
 Then(
   "the registered users for {string} read as accepted of sent, with a percentage only when some were sent",
   async function (name) {
-    const cell = rowFor(this, name).getByTestId("users-cell");
+    const cell = rowFor(this, name).getByTestId("invited");
     await expect(cell).toHaveText(/^\d+\/\d+( \(\d+%\))?$/);
     const { accepted, sent, pct } = parseUsers(await cell.innerText());
     expect(accepted).toBeLessThanOrEqual(sent);
@@ -160,10 +160,43 @@ Then(
 Then(
   "the registered users for {string} count at least {int} sent, including invitations that did not succeed",
   async function (name, minimum) {
-    const { sent } = parseUsers(await rowFor(this, name).getByTestId("users-cell").innerText());
+    const { sent } = parseUsers(await rowFor(this, name).getByTestId("invited").innerText());
     expect(sent).toBeGreaterThanOrEqual(minimum);
   }
 );
+
+Then(
+  "the registered users for {string} show {int} members on the team",
+  async function (name, members) {
+    await expect(rowFor(this, name).getByTestId("team-members")).toHaveText(`${members} members`);
+  }
+);
+
+Then(
+  "the registered users for {string} show {int} members on the team, kept from the last good read",
+  async function (name, members) {
+    const row = rowFor(this, name);
+    await expect(row.getByTestId("read-failed")).toBeVisible();
+    await expect(row.getByTestId("team-members")).toHaveText(`${members} members`);
+  }
+);
+
+Then(
+  "for {string} the scanned repos note {int} imported project not counted",
+  async function (name, count) {
+    const note = rowFor(this, name).getByTestId("uncounted");
+    await expect(note.locator("summary")).toHaveText(`+${count} not counted`);
+    this.uncountedNote = note;
+  }
+);
+
+Then("the note lists {string} as not on GitHub", async function (title) {
+  const note = this.uncountedNote;
+  await note.locator("summary").click();
+  const item = note.locator("li").filter({ hasText: title });
+  await expect(item).toBeVisible();
+  await expect(item).toContainText("(not on GitHub)");
+});
 
 Then(
   "for {string} the scanned repos are {int}, the repos not added are {int} and the percentage is {int}%",
@@ -252,7 +285,7 @@ Then(
 
 Then("its registered users and team are still shown", async function () {
   const row = rowFor(this, "Project Fossa Partial");
-  await expect(row.getByTestId("users-cell")).toHaveText(/^\d+\/\d+/);
+  await expect(row.getByTestId("invited")).toHaveText(/^\d+\/\d+/);
   await expect(row.locator("td").nth(2).getByRole("link")).toBeVisible();
 });
 
