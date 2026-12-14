@@ -451,7 +451,7 @@ func main() {
 	// test-mode FOSSA stub fails for its team, so the scanner stats page shows
 	// this reading, marked out of date, with the latest read failed.
 	staleReadAt := now.Add(-3 * time.Hour)
-	oneScanned, twoNotAdded := 1, 2
+	oneScanned, twoNotAdded, fourMembers := 1, 2, 4
 	reading := model.ScannerReading{
 		ProjectID:     projectMap[teamNameInvites].ID,
 		ServiceID:     fossa.ID,
@@ -459,6 +459,7 @@ func main() {
 		ReadAt:        &staleReadAt,
 		ScannedRepos:  oneScanned,
 		NotAddedRepos: &twoNotAdded,
+		TeamMembers:   &fourMembers,
 	}
 	if err := dbConn.Where("project_id = ? AND service_id = ?", reading.ProjectID, reading.ServiceID).
 		FirstOrCreate(&reading).Error; err != nil {

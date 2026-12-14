@@ -120,6 +120,7 @@ type server struct {
 	holdouts                    holdoutCache
 	fetchProjectList            func(ctx context.Context) ([]projectlist.Entry, error)
 	fetchTeamProjects           func(ctx context.Context, teamID uint) (fossa.ImportedProjects, error)
+	fetchTeamMemberCount        func(ctx context.Context, teamID uint) (int, error)
 	listOrgRepos                func(ctx context.Context, org string) ([]orgRepo, error)
 	orgRepoCache                orgRepoCache
 	scannerRefresh              scannerRefreshState
@@ -343,6 +344,7 @@ func main() {
 		s.listOrgRepos = testOrgRepos
 		if !allowLiveFossa {
 			s.fetchTeamProjects = testTeamProjects
+			s.fetchTeamMemberCount = testTeamMemberCount
 		}
 		s.fetchIssueStatus = func(_ context.Context, owner, repo string, number int) (onboardingIssueStatus, error) {
 			status := onboardingIssueStatus{Number: number, Title: "[PROJECT ONBOARDING] KubeElasti", State: "open", Comments: 3}

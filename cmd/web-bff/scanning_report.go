@@ -36,6 +36,23 @@ type missingRepo struct {
 	URL  string `json:"url"`
 }
 
+// uncountedRepo is a project imported into the service's team that the
+// comparison does not count, with the reason in plain words.
+type uncountedRepo struct {
+	Title  string `json:"title"`
+	URL    string `json:"url,omitempty"`
+	Reason string `json:"reason"`
+}
+
+const (
+	uncountedNotInOrg      = "not in the org"
+	uncountedOtherOrg      = "in another GitHub org"
+	uncountedArchived      = "archived"
+	uncountedMetadata      = "the .project repository"
+	uncountedNotOnGitHub   = "not on GitHub"
+	uncountedImportedTwice = "imported more than once"
+)
+
 type repoComparison struct {
 	Available bool   `json:"available"`
 	Org       string `json:"org,omitempty"`
@@ -47,6 +64,9 @@ type repoComparison struct {
 	Total       int           `json:"total"`
 	Imported    int           `json:"imported"`
 	NotImported []missingRepo `json:"notImported"`
+	// Uncounted lists the imported projects left out of Imported, so that
+	// Imported plus len(Uncounted) is every project in the team.
+	Uncounted []uncountedRepo `json:"uncounted"`
 }
 
 type scanningReport struct {
@@ -111,8 +131,10 @@ func githubFullName(locator string) (fullName, address string, ok bool) {
 
 // compareRepos works out which of a project's GitHub repositories are imported.
 // Archived repositories and the .project repository do not count. Names are
-// compared ignoring case, and imported repositories that are not in the org are
-// ignored for the counts (they are still listed with the imported repositories).
+// compared ignoring case. Imported projects that do not count (not in the org,
+// archived, the .project repository, not on GitHub, or a second import of a
+// repository) are listed in Uncounted with the reason, so the counts can be
+// reconciled with the team's total on the service.
 func compareRepos(org string, imported fossa.ImportedProjects, repos []orgRepo) repoComparison {
 	importedNames := make(map[string]struct{}, len(imported.Results))
 	for _, project := range imported.Results {
@@ -120,7 +142,7 @@ func compareRepos(org string, imported fossa.ImportedProjects, repos []orgRepo) 
 			importedNames[name] = struct{}{}
 		}
 	}
-	out := repoComparison{Available: true, Org: org, NotImported: []missingRepo{}}
+	out := repoComparison{Available: true, Org: org, NotImported: []missingRepo{}, Uncounted: uncountedImports(org, imported, repos)}
 	for _, repo := range repos {
 		if repo.Archived || strings.EqualFold(repo.Name, metadataRepoName) {
 			continue
@@ -134,6 +156,49 @@ func compareRepos(org string, imported fossa.ImportedProjects, repos []orgRepo) 
 	}
 	sort.Slice(out.NotImported, func(i, j int) bool {
 		return strings.ToLower(out.NotImported[i].Name) < strings.ToLower(out.NotImported[j].Name)
+	})
+	return out
+}
+
+// uncountedImports lists the imported projects that compareRepos does not count.
+func uncountedImports(org string, imported fossa.ImportedProjects, repos []orgRepo) []uncountedRepo {
+	byName := make(map[string]orgRepo, len(repos))
+	for _, repo := range repos {
+		byName[strings.ToLower(repo.FullName)] = repo
+	}
+	counted := make(map[string]bool, len(imported.Results))
+	out := []uncountedRepo{}
+	for _, project := range imported.Results {
+		title := strings.TrimSpace(project.Title)
+		if title == "" {
+			title = strings.TrimSpace(project.Locator)
+		}
+		name, address, ok := githubFullName(project.Locator)
+		if !ok {
+			out = append(out, uncountedRepo{Title: title, Reason: uncountedNotOnGitHub})
+			continue
+		}
+		entry := uncountedRepo{Title: title, URL: address}
+		repo, inOrg := byName[name]
+		switch {
+		case !inOrg && !strings.EqualFold(strings.SplitN(name, "/", 2)[0], org):
+			entry.Reason = uncountedOtherOrg
+		case !inOrg:
+			entry.Reason = uncountedNotInOrg
+		case repo.Archived:
+			entry.Reason = uncountedArchived
+		case strings.EqualFold(repo.Name, metadataRepoName):
+			entry.Reason = uncountedMetadata
+		case counted[name]:
+			entry.Reason = uncountedImportedTwice
+		default:
+			counted[name] = true
+			continue
+		}
+		out = append(out, entry)
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		return strings.ToLower(out[i].Title) < strings.ToLower(out[j].Title)
 	})
 	return out
 }
@@ -233,12 +298,24 @@ func (s *server) teamProjects(ctx context.Context, teamID uint) (fossa.ImportedP
 	return client.ListTeamProjects(teamID)
 }
 
+// teamMemberCount returns how many members a FOSSA team has.
+func (s *server) teamMemberCount(ctx context.Context, teamID uint) (int, error) {
+	if s.fetchTeamMemberCount != nil {
+		return s.fetchTeamMemberCount(ctx, teamID)
+	}
+	client, err := s.fossaClient()
+	if err != nil {
+		return 0, errFossaNotConfigured
+	}
+	return client.TeamMemberCount(teamID)
+}
+
 // fossaReport builds the FOSSA scanning report for a project.
 func (s *server) fossaReport(ctx context.Context, project *model.Project) scanningReport {
 	report := scanningReport{
 		Service:    scanningServiceFossa,
 		Imported:   []scanningRepo{},
-		Comparison: repoComparison{NotImported: []missingRepo{}},
+		Comparison: repoComparison{NotImported: []missingRepo{}, Uncounted: []uncountedRepo{}},
 	}
 	serviceID, err := s.getFossaServiceID()
 	if err != nil {

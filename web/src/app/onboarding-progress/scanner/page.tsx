@@ -4,6 +4,12 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import AppShell from "@/components/AppShell";
 import styles from "./page.module.css";
 
+type UncountedRepo = {
+  title: string;
+  url?: string;
+  reason: string;
+};
+
 type StatsRow = {
   projectId: number;
   project: string;
@@ -14,11 +20,13 @@ type StatsRow = {
   usersAccepted: number;
   usersSent: number;
   usersPercent: number | null;
+  teamMembers: number | null;
   scanned: number | null;
   notAdded: number | null;
   percentScanned: number | null;
   nothingToAdd: boolean;
   comparisonReason?: string;
+  uncounted?: UncountedRepo[];
   readAt: string | null;
   ageSeconds: number | null;
   stale: boolean;
@@ -53,12 +61,12 @@ const columns: Array<{ key: SortKey; label: string; hint: string }> = [
   {
     key: "users",
     label: "REGISTERED USERS",
-    hint: "Invited maintainers who accepted and joined the team, out of all invitations sent.",
+    hint: "Members of the team on the service, however they joined. Below: the invited maintainers who accepted and joined, out of all invitations maintainer-d sent.",
   },
   {
     key: "scanned",
     label: "REPOS IMPORTED",
-    hint: "Repositories imported into the service so that they are scanned. This is onboarding progress, not scan results.",
+    hint: "The project's repositories imported into the service so that they are scanned. Imported projects that are not counted (not in the org, archived, not on GitHub, or imported twice) are listed below the figure. This is onboarding progress, not scan results.",
   },
   {
     key: "notAdded",
@@ -83,7 +91,7 @@ const sortValue = (row: StatsRow, key: SortKey): string | number | null => {
     case "team":
       return row.teamName.toLowerCase();
     case "users":
-      return row.usersPercent;
+      return row.teamMembers;
     case "scanned":
       return row.scanned;
     case "notAdded":
@@ -145,6 +153,32 @@ function ReadingStatus({ row }: { row: StatsRow }) {
     );
   }
   return null;
+}
+
+// UncountedNote lists the imported projects the figure leaves out, so the
+// figure plus the note matches the team's project total on the service.
+function UncountedNote({ row }: { row: StatsRow }) {
+  const uncounted = row.uncounted ?? [];
+  if (row.scanned === null || uncounted.length === 0) return null;
+  return (
+    <details className={styles.uncounted} data-testid="uncounted">
+      <summary>+{uncounted.length} not counted</summary>
+      <ul>
+        {uncounted.map((entry) => (
+          <li key={`${entry.title}-${entry.reason}`}>
+            {entry.url ? (
+              <a href={entry.url} target="_blank" rel="noreferrer">
+                {entry.title}
+              </a>
+            ) : (
+              entry.title
+            )}{" "}
+            <span className={styles.muted}>({entry.reason})</span>
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
 }
 
 export default function ScannerStatsPage() {
@@ -348,8 +382,22 @@ export default function ScannerStatsPage() {
                           </a>
                         </td>
                         <td data-testid="users-cell">
-                          {row.usersAccepted}/{row.usersSent}
-                          {row.usersPercent !== null ? ` (${row.usersPercent}%)` : ""}
+                          {row.teamMembers !== null ? (
+                            <span className={styles.figure} data-testid="team-members">
+                              {row.teamMembers} {row.teamMembers === 1 ? "member" : "members"}
+                            </span>
+                          ) : (
+                            <span className={styles.muted} data-testid="team-members">
+                              members unavailable
+                            </span>
+                          )}
+                          <span className={styles.subline}>
+                            invited{" "}
+                            <span data-testid="invited">
+                              {row.usersAccepted}/{row.usersSent}
+                              {row.usersPercent !== null ? ` (${row.usersPercent}%)` : ""}
+                            </span>
+                          </span>
                         </td>
                         <td data-testid="scanned-cell">
                           {row.scanned !== null ? (
@@ -357,6 +405,7 @@ export default function ScannerStatsPage() {
                           ) : (
                             <span className={styles.muted}>unavailable</span>
                           )}
+                          <UncountedNote row={row} />
                           <ReadingStatus row={row} />
                         </td>
                         <td data-testid="not-added-cell">

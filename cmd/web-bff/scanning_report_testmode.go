@@ -42,6 +42,23 @@ func testTeamProjects(_ context.Context, teamID uint) (fossa.ImportedProjects, e
 	return out, nil
 }
 
+// testTeamMemberCount stands in for FOSSA's team members in test mode. Its
+// counts match the Microcks mock's /teams/{id}/members, which CI uses instead,
+// so the scanner stats scenarios read the same in both modes. Team 103 fails,
+// like its projects (whose failure means its members are never read), so the
+// seeded member count is what stays shown.
+func testTeamMemberCount(_ context.Context, teamID uint) (int, error) {
+	switch teamID {
+	case 101:
+		return 2, nil
+	case 102:
+		return 0, nil
+	case 103:
+		return 0, errors.New("FOSSA returned HTTP 503")
+	}
+	return 0, nil
+}
+
 func testOrgRepos(_ context.Context, org string) ([]orgRepo, error) {
 	if org != "project-fossa-partial" {
 		return nil, nil
