@@ -248,6 +248,32 @@ func TestAFailedMemberReadKeepsTheLastCount(t *testing.T) {
 	assert.Equal(t, 7, *alpha.TeamMembers)
 }
 
+// When the team's projects cannot be read, FOSSA is failing for the team, so its
+// members are not read either and the last count stays.
+func TestAFailedProjectsReadSkipsTheMemberRead(t *testing.T) {
+	f := statsServer(t)
+	f.rows(t)
+	f.waitForRefresh(t)
+
+	var memberReads atomic.Int32
+	f.s.fetchTeamProjects = func(context.Context, uint) (fossa.ImportedProjects, error) {
+		return fossa.ImportedProjects{}, errors.New("FOSSA returned HTTP 503")
+	}
+	f.s.fetchTeamMemberCount = func(context.Context, uint) (int, error) {
+		memberReads.Add(1)
+		return 99, nil
+	}
+	_, err := f.s.scannerStats(context.Background(), true)
+	require.NoError(t, err)
+	f.waitForRefresh(t)
+
+	alpha := f.rows(t)["Alpha Project"]
+	assert.True(t, alpha.ReadFailed)
+	assert.Zero(t, memberReads.Load(), "the member count is not read when the projects read fails")
+	require.NotNil(t, alpha.TeamMembers)
+	assert.Equal(t, 7, *alpha.TeamMembers)
+}
+
 func TestScannerStatsListsImportedProjectsItDoesNotCount(t *testing.T) {
 	f := statsServer(t)
 	f.rows(t)

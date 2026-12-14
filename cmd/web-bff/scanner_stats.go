@@ -358,8 +358,8 @@ func readingFromReport(report scanningReport) (scanned int, notAdded *int, uncou
 
 // recordReading stores the outcome of one read. A failure only records the
 // attempt and its cause, so the last good reading stays as it was. members is
-// the team's member count, or nil when it could not be read, which keeps the
-// count already recorded.
+// the team's member count, or nil when it was not read (the projects read
+// failed) or could not be read, which keeps the count already recorded.
 func (s *server) recordReading(serviceID uint, c scannerCandidate, report scanningReport, members *int, at time.Time) error {
 	scanned, notAdded, uncounted, reason, failure, ok := readingFromReport(report)
 	uncountedJSON := ""
@@ -444,8 +444,10 @@ func (s *server) startScannerRefresh(serviceID uint, candidates []scannerCandida
 				defer func() { <-sem }()
 				project := c.project
 				report := s.fossaReport(ctx, &project)
+				// The member count is read only when the team's projects were read:
+				// if FOSSA is failing for the team, the recorded count stays as it was.
 				var members *int
-				if report.HasTeam {
+				if report.HasTeam && report.Available {
 					if count, err := s.teamMemberCount(ctx, c.team.RemoteTeamID); err != nil {
 						s.logger.Printf("web-bff: scanner stats: team members project=%d team=%d: %v", c.project.ID, c.team.RemoteTeamID, err)
 					} else {
